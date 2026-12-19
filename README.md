@@ -27,6 +27,18 @@ Without a key, a simpler offline assistant runs the whole flow. It understands a
 
 `.env` is ignored by git. With an AI connected, your messages and the campaign's details are sent to that provider. If a call fails, the app falls back to the offline assistant or templates and says so.
 
+## Deploy to Railway
+
+Railway finds the build and start commands by itself, so there is no configuration file. In the Railway service:
+
+1. Deploy from the GitHub repository.
+2. Attach a volume with the mount path `/data`. The database goes there by itself. Without a volume, campaigns are lost at each deploy.
+3. Set `APP_PASSWORD` (at least 10 characters). The app won't start on a public address without it.
+4. Optionally set `GEMINI_API_KEY` and `GEMINI_MODEL=gemini-flash-lite-latest`.
+5. Generate a public domain.
+
+Run a single replica, because the database is one file.
+
 ## Try it
 
 1. Type "Open day for undergraduates on March 6 with 5,000 registrations and $1.3M", or answer the questions one at a time with the buttons.
@@ -103,11 +115,11 @@ Data lives in `data/campaigns.db`. Delete it to start again.
 
 ## Tests
 
-`npm test` runs 39 tests, mostly through the real HTTP API: channel limits, disguised promises, consent, role refusal, stale approvals, launch gates, live results, the whole conversation from first sentence to launch, and what happens when the AI fails. Claude and Gemini are tested with stand-in clients, not the live services.
+`npm test` runs 41 tests, mostly through the real HTTP API: channel limits, disguised promises, consent, role refusal, the shared password, stale approvals, launch gates, live results, the whole conversation from first sentence to launch, and what happens when the AI fails. Claude and Gemini are tested with stand-in clients, not the live services.
 
 ## Known limits
 
-- Sign-in is a person picker with no password. Roles are enforced, identity isn't.
+- Sign-in is a person picker. A public copy has one shared password in front of it. Roles are enforced, identity isn't.
 - Gemini has been run end to end with a real key. Claude hasn't.
 - Artwork is illustration only: no photos or generated images.
 

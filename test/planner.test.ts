@@ -82,6 +82,39 @@ async function launched(call: Call) {
 }
 const form = (plan: any): Asset => plan.assets.find((a: Asset) => a.type === "form");
 
+describe("shared password", () => {
+  const open = async (url: string, password: string, ip = "203.0.113.1") => fetch(`${url}/unlock`, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": ip, "x-forwarded-proto": "https" }, body: JSON.stringify({ password }) });
+  const withLock = async (password: string, work: (url: string) => Promise<void>) => {
+    const s = createApp(openDb(":memory:"), null, () => clock, RUN, password).listen(0, "127.0.0.1");
+    await new Promise((r) => s.once("listening", r));
+    try { await work(`http://127.0.0.1:${(s.address() as AddressInfo).port}/api`); } finally { s.close(); s.closeAllConnections(); }
+  };
+
+  test("nothing works until the password is entered, including sign-in", () => withLock("correct horse battery", async (url) => {
+    const anon = caller("", url);
+    assert.deepEqual((await anon("GET", "/session")).body, { locked: true, user: null, users: [], ai: null });
+    assert.equal((await anon("POST", "/session", { userId: "u_maya" })).status, 401);
+    assert.equal((await anon("GET", "/plans")).status, 401);
+    assert.equal((await caller("planner_door=guess", url)("GET", "/plans")).body.error, "Enter the password first.");
+    assert.equal((await open(url, "wrong")).status, 401);
+    const res = await open(url, "correct horse battery");
+    assert.equal(res.status, 204);
+    const set = res.headers.get("set-cookie")!;
+    assert.match(set, /HttpOnly/); assert.match(set, /Secure/); assert.ok(!set.includes("horse"));
+    const door = set.split(";")[0];
+    const signed = await fetch(`${url}/session`, { method: "POST", headers: { cookie: door, "content-type": "application/json" }, body: JSON.stringify({ userId: "u_maya" }) });
+    const session = signed.headers.get("set-cookie")!.split(";")[0];
+    assert.equal((await caller(`${door}; ${session}`, url)("GET", "/plans")).status, 200);
+    assert.equal((await caller(session, url)("GET", "/plans")).status, 401, "a session alone isn't enough");
+  }));
+
+  test("guessing is limited for each visitor", () => withLock("correct horse battery", async (url) => {
+    for (let i = 0; i < 10; i++) assert.equal((await open(url, `guess ${i}`)).status, 401);
+    assert.equal((await open(url, "correct horse battery")).status, 429);
+    assert.equal((await open(url, "correct horse battery", "203.0.113.2")).status, 204);
+  }));
+});
+
 describe("content checks", () => {
   const google = { headline1: "Online MBA", headline2: "Meet students", headline3: "Register", description1: "Join us.", description2: "It's free." };
   const check = (content: object) => checkAsset({ type: "ad", channel: "google_search", content: { ...google, ...content } });

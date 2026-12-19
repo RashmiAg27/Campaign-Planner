@@ -1,5 +1,5 @@
 import "@fontsource-variable/figtree";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatSummary, ChatView, User } from "../../shared/types.ts";
 import { api, go } from "./api.ts";
@@ -8,7 +8,7 @@ import { Icon, Mark } from "./Brand.tsx";
 import { Chat } from "./Chat.tsx";
 import "./styles.css";
 
-interface Session { user: User | null; users: User[]; ai: string | null }
+interface Session { locked: boolean; user: User | null; users: User[]; ai: string | null }
 const STATUS: Record<ChatSummary["status"], string> = { brief: "Brief", planning: "Planning", approved: "In drafts", launched: "Launched" };
 const readRoute = () => {
   const [page, id] = location.hash.replace(/^#\/?/, "").split("/");
@@ -25,9 +25,33 @@ function App() {
   if (error) return <main className="gate"><h1>The planner didn't load</h1><p>{error}</p></main>;
   if (!session) return null;
   const signIn = async (userId: string) => { history.replaceState(null, "", "#/"); await api("POST", "/session", { userId }); load(); };
+  if (session.locked) return <Locked onOpen={load} />;
   if (!session.user) return <SignIn users={session.users} onPick={signIn} />;
   if (session.user.role !== "marketing") return <NoAccess user={session.user} onSignOut={signOut} />;
   return <Shell key={session.user.id} user={session.user} ai={session.ai} onSignOut={signOut} />;
+}
+
+function Locked({ onOpen }: { onOpen: () => Promise<void> }) {
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const open = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try { await api("POST", "/unlock", { password }); await onOpen(); } catch (x) { setError((x as Error).message); } finally { setBusy(false); }
+  };
+  return (
+    <main className="gate">
+      <Mark />
+      <h1>Enter the password to open the demo</h1>
+      <form className="unlock" onSubmit={open}>
+        <label className="field">Password<input type="password" autoComplete="current-password" autoFocus required maxLength={200} value={password} aria-invalid={error ? true : undefined} aria-describedby="unlock-error" onChange={(e) => setPassword(e.target.value)} /></label>
+        <button className="button primary" disabled={busy}>Open</button>
+        <p id="unlock-error" role="alert">{error}</p>
+      </form>
+    </main>
+  );
 }
 
 function SignIn({ users, onPick }: { users: User[]; onPick: (id: string) => void }) {

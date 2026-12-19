@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { z } from "zod";
 import { DESIGNS } from "../shared/channels.ts";
@@ -11,6 +11,10 @@ import { HttpError, Planner } from "./planner.ts";
 import { answerSchema, briefSchema, chooseConceptSchema, conceptPatchSchema, confirmSchema, designSchema, fingerprintSchema, launchSchema, messageSchema, optionPatchSchema, pauseSchema, shiftSchema, syncSchema, versionSchema } from "./schemas.ts";
 
 const COOKIE = "planner_session";
+const DOOR_COOKIE = "planner_door";
+/** Wrong passwords allowed per visitor each minute. */
+const MAX_TRIES = 10;
+const sign = (password: string, text: string) => createHmac("sha256", password).update(text).digest();
 const sendArt = (res: Response, svg: string) => {
   res.set({ "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'", "Cache-Control": "private, no-cache" }).type("image/svg+xml").send(svg);
 };
@@ -21,24 +25,53 @@ function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   throw new HttpError(422, result.error.issues[0].message, result.error.issues.map((i) => ({ field: i.path.join("."), message: i.message })));
 }
 
-/** `model` is Claude, Gemini or null for offline. `runMs` is how long a simulated campaign takes to play out. */
-export function createApp(db: Db, model: Model | null, now: () => Date = () => new Date(), runMs?: number) {
+/**
+ * `model` is Claude, Gemini or null for offline. `runMs` is how long a simulated campaign takes to play out.
+ * `password` is one shared password in front of everything, for a public copy. Without it there is no lock.
+ */
+export function createApp(db: Db, model: Model | null, now: () => Date = () => new Date(), runMs?: number, password = "") {
   const app = express();
   const planner = new Planner(db, createGenerator(model), now, runMs);
   const chats = new Conversations(db, planner, model, now);
   const api = express.Router();
   app.disable("x-powered-by");
+  app.set("trust proxy", 1);
   api.use(express.json({ limit: "200kb" }));
 
-  const token = (req: Request) => req.headers.cookie?.split("; ").find((c) => c.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+  const cookie = (req: Request, name: string) => req.headers.cookie?.split("; ").find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1);
+  const token = (req: Request) => cookie(req, COOKIE);
   const userFor = (req: Request) => {
     const t = token(req);
     return t ? (db.prepare("SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?").get(t) as unknown as User | undefined) : undefined;
   };
 
+  // The shared password. The cookie is derived from it, so changing the password locks everyone out again.
+  const pass = password ? sign(password, "open").toString("base64url") : "";
+  const isOpen = (req: Request) => {
+    const given = Buffer.from(cookie(req, DOOR_COOKIE) ?? ""), wanted = Buffer.from(pass);
+    return !password || (given.length === wanted.length && timingSafeEqual(given, wanted));
+  };
+  let tries = new Map<string, number>(), minute = 0;
+  api.post("/unlock", (req, res) => {
+    const given = parse(z.strictObject({ password: z.string().max(200) }), req.body).password;
+    const thisMinute = Math.floor(now().getTime() / 60_000), who = req.ip ?? "";
+    if (thisMinute !== minute) { minute = thisMinute; tries = new Map(); }
+    if ((tries.get(who) ?? 0) >= MAX_TRIES) throw new HttpError(429, "Too many tries. Wait a minute, then try again.");
+    if (password && !timingSafeEqual(sign(password, given), sign(password, password))) {
+      tries.set(who, (tries.get(who) ?? 0) + 1);
+      throw new HttpError(401, "That password isn't right.");
+    }
+    res.cookie(DOOR_COOKIE, pass, { httpOnly: true, sameSite: "strict", secure: req.secure, path: "/", maxAge: 30 * 86_400_000 }).status(204).end();
+  });
+  api.use((req, res, next) => {
+    if (isOpen(req)) return next();
+    if (req.method === "GET" && req.path === "/session") return void res.json({ locked: true, user: null, users: [], ai: null });
+    throw new HttpError(401, "Enter the password first.");
+  });
+
   // Sign-in is the only part that isn't limited to Marketing. It is a demo: pick a person, no password.
   api.get("/session", (req, res) => {
-    res.json({ user: userFor(req) ?? null, users: db.prepare("SELECT * FROM users ORDER BY rowid").all(), ai: model?.name ?? null });
+    res.json({ locked: false, user: userFor(req) ?? null, users: db.prepare("SELECT * FROM users ORDER BY rowid").all(), ai: model?.name ?? null });
   });
   api.post("/session", (req, res) => {
     const { userId } = parse(z.strictObject({ userId: z.string() }), req.body);
@@ -46,7 +79,7 @@ export function createApp(db: Db, model: Model | null, now: () => Date = () => n
     if (!user) throw new HttpError(404, "That person doesn't exist.");
     const value = randomBytes(32).toString("base64url");
     db.prepare("INSERT INTO sessions (token, user_id, created_at) VALUES (?, ?, ?)").run(value, userId, now().toISOString());
-    res.cookie(COOKIE, value, { httpOnly: true, sameSite: "strict", path: "/" }).json({ user });
+    res.cookie(COOKIE, value, { httpOnly: true, sameSite: "strict", secure: req.secure, path: "/" }).json({ user });
   });
   api.delete("/session", (req, res) => {
     db.prepare("DELETE FROM sessions WHERE token = ?").run(token(req) ?? "");

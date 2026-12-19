@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "tsx server/index.ts",
     "build": "vite build",
-    "start": "tsx server/index.ts --production",
+    "start": "node --import tsx server/index.ts --production",
     "test": "tsx --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
