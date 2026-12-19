@@ -3,6 +3,7 @@ import { CHANNELS } from "../../shared/channels.ts";
 import { assetName, charCount, checkAsset, fieldsFor } from "../../shared/checks.ts";
 import type { Asset, CopyContent, FormContent, FormField, Issue, Plan } from "../../shared/types.ts";
 import { api } from "./api.ts";
+import { Icon } from "./Brand.tsx";
 import type { CardProps } from "./Chat.tsx";
 import { Preview } from "./Preview.tsx";
 
@@ -32,7 +33,7 @@ export function ReviewCard({ plan, run, busy }: CardProps) {
     <div className="card review">
       <div className="chips" role="group" aria-label="Drafts">{plan.assets.map((a) => {
         const state = a.status === "approved" ? "Approved" : checkAsset(a).length ? "Needs a fix" : "To review";
-        return <button key={a.id} className={`chip ${a.status === "approved" ? "done" : ""}`} aria-pressed={a.id === asset.id} onClick={() => open(a.id)}>{assetName(a)}<span>{state}</span></button>;
+        return <button key={a.id} className={`chip ${a.status === "approved" ? "done" : ""}`} aria-pressed={a.id === asset.id} onClick={() => open(a.id)}><span>{assetName(a)}<small>{state}</small></span>{a.status === "approved" && <Icon name="check" />}</button>;
       })}</div>
       <Preview asset={asset} content={content} plan={plan} />
       {issues.length > 0 && <div className="issues" role="status"><strong>Fix {issues.length === 1 ? "this" : `these ${issues.length}`} before approving</strong><ul>{issues.map((i, n) => <li key={n}>{i.message}</li>)}</ul></div>}

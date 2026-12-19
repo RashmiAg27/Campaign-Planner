@@ -4,10 +4,12 @@ import { assetName } from "../../shared/checks.ts";
 import { clock, longDate } from "../../shared/dates.ts";
 import { allocate, estimate, totals } from "../../shared/planning.ts";
 import type { Brief, BriefField, Card, ChannelId, ChatMessage, ChatView, ItemKind, Plan } from "../../shared/types.ts";
-import { api, int, usd } from "./api.ts";
+import { api, CHANNEL_COLOR, int, usd } from "./api.ts";
+import { Icon, type IconName } from "./Brand.tsx";
 import type { CardProps, Run } from "./Chat.tsx";
 
 const toNumber = (s: string) => Number(s.replace(/[$,\s]/g, ""));
+const EVENT_ICON: Record<string, IconName> = { Webinar: "webinar", "Counseling session": "session", "Open day": "event", "Campus tour": "tour" };
 type Answer = (patch: Partial<Brief>, label: string) => void;
 
 // Questions: tap an answer, or write one. Typing in the chat bar works too.
@@ -15,12 +17,12 @@ type Answer = (patch: Partial<Brief>, label: string) => void;
 export function QuestionCard({ field, view, run, busy }: { field: BriefField; view: ChatView; run: Run; busy: boolean }) {
   const { draft } = view;
   const answer: Answer = (patch, label) => { run(() => api("POST", `/chats/${view.id}/answer`, { patch, label }), { said: label, doing: "One moment" }); };
-  const chips = (options: { label: string; patch: Partial<Brief>; note?: string }[]) => (
-    <div className="chips">{options.map((o) => <button key={o.label} className="chip" disabled={busy} onClick={() => answer(o.patch, o.label)}>{o.label}{o.note && <span>{o.note}</span>}</button>)}</div>
+  const chips = (options: { label: string; patch: Partial<Brief>; note?: string; icon?: IconName }[]) => (
+    <div className="chips">{options.map((o) => <button key={o.label} className="chip" disabled={busy} onClick={() => answer(o.patch, o.label)}>{o.icon && <Icon name={o.icon} />}<span>{o.label}{o.note && <small>{o.note}</small>}</span></button>)}</div>
   );
   const grad = isGraduate(draft.program ?? "");
   switch (field) {
-    case "eventType": return <>{chips(EVENT_TYPES.map((e) => ({ label: e, patch: { eventType: e } })))}<OwnAnswer label="Another kind of event" max={40} onUse={(v) => answer({ eventType: v }, v)} busy={busy} /></>;
+    case "eventType": return <>{chips(EVENT_TYPES.map((e) => ({ label: e, patch: { eventType: e }, icon: EVENT_ICON[e] })))}<OwnAnswer label="Another kind of event" max={40} onUse={(v) => answer({ eventType: v }, v)} busy={busy} /></>;
     case "program": return <>{chips(PROGRAMS.map((p) => ({ label: p, patch: { program: p } })))}<OwnAnswer label="Another program" max={80} onUse={(v) => answer({ program: v }, v)} busy={busy} /></>;
     case "date": return <DateAnswer draft={draft} answer={answer} busy={busy} />;
     case "audience": {
@@ -68,7 +70,7 @@ function ChannelsAnswer({ answer, busy }: { answer: Answer; busy: boolean }) {
 }
 
 const ChannelToggles = ({ on, onChange }: { on: ChannelId[]; onChange: (c: ChannelId[]) => void }) => (
-  <div className="chips">{CHANNEL_IDS.map((c) => <button type="button" key={c} className="chip" aria-pressed={on.includes(c)} onClick={() => onChange(CHANNEL_IDS.filter((x) => (x === c ? !on.includes(c) : on.includes(x))))}>{CHANNELS[c].label}</button>)}</div>
+  <div className="chips">{CHANNEL_IDS.map((c) => <button type="button" key={c} className="chip" aria-pressed={on.includes(c)} onClick={() => onChange(CHANNEL_IDS.filter((x) => (x === c ? !on.includes(c) : on.includes(x))))}><i style={{ background: CHANNEL_COLOR[c] }} />{CHANNELS[c].label}{on.includes(c) && <Icon name="check" />}</button>)}</div>
 );
 
 // The brief
@@ -127,8 +129,8 @@ export function ConceptsCard({ plan, run, busy }: CardProps) {
           <li key={c.id} className="card" aria-current={chosen || undefined}>
             <h3>{c.name}</h3>
             <p>{c.pitch}</p>
-            <ul className="includes">{c.items.map((i) => <li key={i.id}><span>{ITEM_KINDS[i.kind]}</span>{i.title}</li>)}</ul>
-            <p><b>Offer</b> {c.offer}</p>
+            <ul className="includes">{c.items.map((i) => <li key={i.id}><span className="bubble"><Icon name={i.kind} /></span><span><small>{ITEM_KINDS[i.kind]}</small>{i.title}</span></li>)}</ul>
+            <p className="offer-line"><Icon name="gift" /><span><small>Offer</small>{c.offer}</span></p>
             <details><summary>Why it works, and who can take part</summary><p>{c.strength}</p><p>{c.eligibility}</p></details>
             <footer><span className="muted">About {int(sum.registrations)} registrations for {usd(sum.budget)}</span>
               <button className={`button ${chosen ? "" : "primary"}`} disabled={busy || chosen} onClick={() => run(() => api("PUT", `/plans/${plan.id}/concept`, { conceptId: c.id }), { said: `Let's go with “${c.name}”` })}>{chosen ? "Chosen" : "Choose this"}</button></footer>
@@ -149,8 +151,8 @@ export function CampaignCard({ plan, run, busy }: CardProps) {
   return (
     <div className="card">
       <h3>{c.name}</h3>
-      <ul className="parts">{c.items.map((i) => <li key={i.id}><div><span className="muted">{ITEM_KINDS[i.kind]}</span><strong>{i.title}</strong><p>{i.detail}</p></div><button className="link" disabled={busy} aria-label={`Remove ${i.title}`} onClick={() => patch({ remove: i.id })}>Remove</button></li>)}</ul>
-      {adding ? <AddPart busy={busy} onCancel={() => setAdding(false)} onAdd={async (item) => { if (await patch({ add: item })) setAdding(false); }} /> : <button className="button" disabled={busy} onClick={() => setAdding(true)}>Add something</button>}
+      <ul className="parts">{c.items.map((i) => <li key={i.id}><span className="bubble"><Icon name={i.kind} /></span><div><span className="muted">{ITEM_KINDS[i.kind]}</span><strong>{i.title}</strong><p>{i.detail}</p></div><button className="round quiet" disabled={busy} title="Remove" aria-label={`Remove ${i.title}`} onClick={() => patch({ remove: i.id })}><Icon name="close" /></button></li>)}</ul>
+      {adding ? <AddPart busy={busy} onCancel={() => setAdding(false)} onAdd={async (item) => { if (await patch({ add: item })) setAdding(false); }} /> : <button className="button" disabled={busy} onClick={() => setAdding(true)}><Icon name="plus" />Add something</button>}
       <SaveOnLeave label="Offer" value={c.offer} max={140} onSave={(offer) => patch({ offer })} hint="This is a suggestion. Check it's one you can honor." />
       <SaveOnLeave label="Who can take part" value={c.eligibility} max={160} onSave={(eligibility) => patch({ eligibility })} />
       <p className={over > 0 ? "error" : ""}><strong>{usd(sum.budget)}</strong> across {sum.count} {sum.count === 1 ? "channel" : "channels"}, for about <strong>{int(sum.registrations)}</strong> of {int(plan.brief.goal)} registrations.{over > 0 ? ` That's ${usd(over)} over budget.` : ""}</p>
@@ -237,7 +239,7 @@ export function LaunchCard({ plan, run, busy }: CardProps) {
 }
 
 export function ConfirmCard({ card, message, view, run, busy }: { card: Extract<Card, { type: "confirm" }>; message: ChatMessage; view: ChatView; run: Run; busy: boolean }) {
-  if (card.done) return <p className="good">✓ {card.label}</p>;
+  if (card.done) return <p className="good done-line"><Icon name="check" />{card.label}</p>;
   if (view.messages.findLast((m) => m.card?.type === "confirm")?.id !== message.id) return null;
   return <div className="actions"><button className="button primary" disabled={busy} onClick={() => run(() => api("POST", `/chats/${view.id}/confirm`, { messageId: message.id }), { doing: "Doing that now" })}>{card.label}</button></div>;
 }

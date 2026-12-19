@@ -10,7 +10,8 @@ export function createModel(env: NodeJS.ProcessEnv = process.env): Model | null 
   const choice = env.AI_PROVIDER || "auto";
   if (choice === "offline") return null;
   if (choice === "gemini" || (choice === "auto" && !env.ANTHROPIC_API_KEY && geminiKey)) {
-    if (geminiKey) return new GeminiModel(new GoogleGenAI({ apiKey: geminiKey, httpOptions: { timeout: 90_000 } }), env.GEMINI_MODEL || "gemini-flash-latest");
+    // The "-latest" model names and tool calling are only served on v1beta. On v1 they return 404.
+    if (geminiKey) return new GeminiModel(new GoogleGenAI({ apiKey: geminiKey, apiVersion: "v1beta", httpOptions: { timeout: 20_000, retryOptions: { attempts: 1 } } }), env.GEMINI_MODEL || "gemini-flash-latest", "gemini-flash-lite-latest");
     console.warn("AI_PROVIDER is gemini but GEMINI_API_KEY is not set. Working offline.");
     return null;
   }

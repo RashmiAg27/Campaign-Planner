@@ -1,10 +1,10 @@
-import "@fontsource-variable/bricolage-grotesque";
-import "@fontsource-variable/instrument-sans";
+import "@fontsource-variable/figtree";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { ChatSummary, ChatView, User } from "../../shared/types.ts";
 import { api, go } from "./api.ts";
 import { AuditLog } from "./Audit.tsx";
+import { Icon, Mark } from "./Brand.tsx";
 import { Chat } from "./Chat.tsx";
 import "./styles.css";
 
@@ -12,7 +12,8 @@ interface Session { user: User | null; users: User[]; ai: string | null }
 const STATUS: Record<ChatSummary["status"], string> = { brief: "Brief", planning: "Planning", approved: "In drafts", launched: "Launched" };
 const readRoute = () => {
   const [page, id] = location.hash.replace(/^#\/?/, "").split("/");
-  return page === "log" ? { page: "log" as const, id: undefined } : { page: "chat" as const, id: page === "chat" ? id : undefined };
+  // "live" is the full-screen dashboard for the same conversation.
+  return page === "live" || page === "chat" ? { page, id } as const : { page: page === "log" ? "log" as const : "chat" as const, id: undefined };
 };
 
 function App() {
@@ -29,17 +30,13 @@ function App() {
   return <Shell key={session.user.id} user={session.user} ai={session.ai} onSignOut={signOut} />;
 }
 
-const Mark = () => (
-  <span className="mark"><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="6" fill="#3B2A8C" /><path d="M8 7l18 9-18 9z" fill="#FFC53D" /></svg><span>Connected University</span></span>
-);
-
 function SignIn({ users, onPick }: { users: User[]; onPick: (id: string) => void }) {
   return (
     <main className="gate">
       <Mark />
       <h1>Who's planning today?</h1>
       <ul className="people">
-        {users.map((u) => <li key={u.id}><button onClick={() => onPick(u.id)}><strong>{u.name}</strong><span>{u.title}</span></button></li>)}
+        {users.map((u) => <li key={u.id}><button onClick={() => onPick(u.id)}><b aria-hidden="true">{u.name.split(" ").map((w) => w[0]).join("")}</b><span><strong>{u.name}</strong>{u.title}</span></button></li>)}
       </ul>
       <p className="muted">This is a demo. The people and data are fictional.</p>
     </main>
@@ -56,6 +53,8 @@ function NoAccess({ user, onSignOut }: { user: User; onSignOut: () => void }) {
     </main>
   );
 }
+
+const linkTo = (c: ChatSummary) => `${c.status === "launched" ? "live" : "chat"}/${c.id}`;
 
 function Shell({ user, ai, onSignOut }: { user: User; ai: string | null; onSignOut: () => void }) {
   const [route, setRoute] = useState(readRoute);
@@ -77,21 +76,21 @@ function Shell({ user, ai, onSignOut }: { user: User; ai: string | null; onSignO
   }, []);
   // With no conversation in the address, open the latest one, or begin the first.
   useEffect(() => {
-    if (route.page !== "chat" || route.id || starting.current) return;
+    if (route.page === "log" || route.id || starting.current) return;
     starting.current = true;
-    refresh().then((c) => (c.length ? go(`chat/${c[0].id}`) : start())).catch((e) => setError(e.message)).finally(() => { starting.current = false; });
+    refresh().then((c) => (c.length ? go(linkTo(c[0])) : start())).catch((e) => setError(e.message)).finally(() => { starting.current = false; });
   }, [route, refresh, start]);
 
   return (
     <>
       <header className="top">
         <a href="#/" aria-label="Connected University, latest campaign"><Mark /></a>
-        {route.page === "chat" && strip}
+        {route.page !== "log" && strip}
         <details className="menu" ref={menu} onToggle={(e) => { if (e.currentTarget.open) refresh().catch(() => {}); }}>
-          <summary className="button">Menu</summary>
+          <summary className="round" aria-label="Menu"><Icon name="menu" /></summary>
           <div>
             <button className="button primary" onClick={() => start().catch((e) => setError(e.message))}>New campaign</button>
-            <ul>{chats.map((c) => <li key={c.id}><a href={`#/chat/${c.id}`} aria-current={route.id === c.id ? "page" : undefined}>{c.title}<span className="muted">{STATUS[c.status]}</span></a></li>)}</ul>
+            <ul>{chats.map((c) => <li key={c.id}><a href={`#/${linkTo(c)}`} aria-current={route.id === c.id ? "page" : undefined}>{c.title}<span className="muted">{STATUS[c.status]}</span></a></li>)}</ul>
             <a href="#/log">Activity log</a>
             <p className="muted">{ai ? `The assistant is ${ai}.` : "The assistant is working offline. Add a Claude or Gemini key to .env for full conversation."}</p>
             <p>{user.name} <button className="link" onClick={onSignOut}>Switch person</button></p>
@@ -100,7 +99,7 @@ function Shell({ user, ai, onSignOut }: { user: User; ai: string | null; onSignO
       </header>
       {error && <p className="notice" role="alert">{error}</p>}
       {route.page === "log" ? <main className="page"><a href="#/">Back to your campaign</a><AuditLog /></main>
-        : route.id && <Chat key={route.id} id={route.id} ai={ai} onStrip={setStrip} onSignedOut={onSignOut} />}
+        : route.id && <Chat key={route.id} id={route.id} dash={route.page === "live"} ai={ai} onStrip={setStrip} onSignedOut={onSignOut} />}
     </>
   );
 }

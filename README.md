@@ -23,7 +23,7 @@ Without a key, a simpler offline assistant runs the whole flow. It understands a
 
 - **Claude, by signing in:** run `ant auth login` and set `AI_PROVIDER=claude`.
 - **Claude, with a key:** set `ANTHROPIC_API_KEY`.
-- **Gemini:** set `GEMINI_API_KEY`.
+- **Gemini:** set `GEMINI_API_KEY`. If the main model is busy, slow (over 20 seconds) or over its limit, Gemini Flash-Lite answers for the next five minutes. A free key allows very few requests a day on the main model (20 when this was written), so for a smoother demo set `GEMINI_MODEL=gemini-flash-lite-latest`.
 
 `.env` is ignored by git. With an AI connected, your messages and the campaign's details are sent to that provider. If a call fails, the app falls back to the offline assistant or templates and says so.
 
@@ -33,15 +33,15 @@ Without a key, a simpler offline assistant runs the whole flow. It understands a
 2. Choose a campaign, then say "add a webinar about paying for college" or edit it by hand. Approve it.
 3. Pick one of six designs. The ads, landing page, form and brochure are written in it.
 4. Edit the Google ad and type "Guaranteed admission". Approval is blocked with the reason.
-5. Approve everything and launch. The numbers start moving at once.
-6. Ask "which channel is doing best?" or say "move $2,000 from LinkedIn to email".
+5. Approve everything and launch. A full-screen dashboard opens and the numbers start moving at once.
+6. Ask "which channel is doing best?" or say "move $2,000 from LinkedIn to email" in the chat bar below the charts. **Conversation** at the top goes back to the chat.
 
 The run up to the event plays out in 10 minutes. Set `CAMPAIGN_MINUTES` to change that.
 
 ## Architecture
 
 ```
- React UI (web/)    one chat: questions, cards, previews, live results
+ React UI (web/)    one chat for planning, then a live dashboard with the same chat bar
         |
       /api
         |
@@ -103,12 +103,12 @@ Data lives in `data/campaigns.db`. Delete it to start again.
 
 ## Tests
 
-`npm test` runs 36 tests, mostly through the real HTTP API: channel limits, disguised promises, consent, role refusal, stale approvals, launch gates, live results, the whole conversation from first sentence to launch, and what happens when the AI fails. Claude and Gemini are tested with stand-in clients, not the live services.
+`npm test` runs 39 tests, mostly through the real HTTP API: channel limits, disguised promises, consent, role refusal, stale approvals, launch gates, live results, the whole conversation from first sentence to launch, and what happens when the AI fails. Claude and Gemini are tested with stand-in clients, not the live services.
 
 ## Known limits
 
 - Sign-in is a person picker with no password. Roles are enforced, identity isn't.
-- The live Claude and Gemini connections haven't been tried with a real key.
+- Gemini has been run end to end with a real key. Claude hasn't.
 - Artwork is illustration only: no photos or generated images.
 
 ## What I would build next

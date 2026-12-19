@@ -1,4 +1,5 @@
 import { CHANNELS } from "../../shared/channels.ts";
+import { Ring } from "./Brand.tsx";
 import type { Asset, CopyContent, FormContent, Plan } from "../../shared/types.ts";
 
 /** Roughly how each asset looks where people will meet it. */
@@ -14,7 +15,7 @@ export function Preview({ asset, content, plan }: { asset: Asset; content: Asset
 }
 
 const Sender = ({ note }: { note: string }) => (
-  <div className="sender"><svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="16" fill="#3B2A8C" /><path d="M11 9l13 7-13 7z" fill="#FFC53D" /></svg><p><strong>Connected University</strong><br />{note}</p></div>
+  <div className="sender"><span className="avatar"><Ring /></span><p><strong>Connected University</strong><br />{note}</p></div>
 );
 
 function Copy({ asset, c, src, alt }: { asset: Asset; c: CopyContent; src: string; alt: string }) {

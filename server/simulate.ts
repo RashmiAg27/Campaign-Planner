@@ -61,14 +61,16 @@ export function readLive({ brief, launches, adjustments, now, runMs }: Input): L
   const totalDays = Math.max(1, Math.ceil((eventInstant(brief).getTime() - start) / 86_400_000));
   const models = launches.map((l) => channelModel(l, adjustments, (iso) => progressAt(Date.parse(iso))));
 
-  const channels: ChannelLive[] = models.map((m) => {
-    const r = m.read(progress);
+  const measure = (m: (typeof models)[number], p: number) => {
+    const r = m.read(p);
     const spec = CHANNELS[m.channel];
     const clicks = r.registrations / spec.clickToRegistration;
-    const registrations = Math.floor(r.registrations + 1e-6);
+    return { ...r, registrations: Math.floor(r.registrations + 1e-6), clicks: Math.floor(clicks), impressions: Math.floor(clicks / spec.ctr) };
+  };
+  const channels: ChannelLive[] = models.map((m) => {
+    const { registrations, ...r } = measure(m, progress);
     return {
-      channel: m.channel, budget: r.budget, spend: r.spend, paused: r.paused, registrations, plannedCpr: m.planned,
-      clicks: Math.floor(clicks), impressions: Math.floor(clicks / spec.ctr), projected: Math.floor(m.read(1).registrations + 1e-6),
+      channel: m.channel, ...r, registrations, plannedCpr: m.planned, projected: Math.floor(m.read(1).registrations + 1e-6),
       cpr: registrations ? r.spend / registrations : null,
     };
   });
@@ -76,7 +78,11 @@ export function readLive({ brief, launches, adjustments, now, runMs }: Input): L
   const registrations = sum("registrations");
   const points = 60;
   const series = Array.from({ length: points + 1 }, (_, i) => (i / points) * progress)
-    .map((p) => ({ progress: p, registrations: models.reduce((s, m) => s + Math.floor(m.read(p).registrations + 1e-6), 0) }));
+    .map((p) => {
+      const at = models.map((m) => measure(m, p));
+      const total = (key: "registrations" | "spend" | "clicks" | "impressions") => at.reduce((s, c) => s + c[key], 0);
+      return { progress: p, registrations: total("registrations"), spend: Math.round(total("spend") * 100) / 100, clicks: total("clicks"), reach: Math.floor(total("impressions") / FREQUENCY), channels: at.map((c) => c.registrations) };
+    });
 
   const placeFor = (n: number) => {
     let pick = seeded(`${launches[0].id}:place:${n}`) * PLACE_TOTAL;

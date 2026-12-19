@@ -1,9 +1,9 @@
 import { z } from "zod";
 import { APPROACH_IDS, APPROACHES, BROCHURE_FIELDS, CHANNEL_IDS, CHANNELS, ITEM_KINDS, LANDING_FIELDS, THEME_IDS, THEMES, type CopyField } from "../../shared/channels.ts";
 import { clock, longDate } from "../../shared/dates.ts";
-import type { Brief, ChannelId, Concept, CopyContent, FormContent, ItemKind } from "../../shared/types.ts";
+import type { Asset, Brief, ChannelId, Concept, CopyContent, FormContent, ItemKind } from "../../shared/types.ts";
 import type { Model } from "../ai/types.ts";
-import type { GenerationContext, OptionText, TextGenerator } from "./types.ts";
+import type { DraftJob, GenerationContext, OptionText, TextGenerator } from "./types.ts";
 
 const SYSTEM = `You write event marketing for Connected University, a fictional US university.
 Write plainly and specifically, in sentence case, with no exclamation marks or emoji.
@@ -22,6 +22,22 @@ const formSchema = z.object({
   fields: z.array(z.object({
     id: z.string(), label: z.string(), type: z.enum(["text", "email", "tel", "select", "checkbox"]), required: z.boolean(),
     purpose: z.enum(["email_consent", "none"]), choices: z.array(z.string()),
+  })),
+});
+const adAsk = (channel: ChannelId) => {
+  const { label, format, fields } = CHANNELS[channel];
+  return `Write ${label} copy (${format}). Fields:\n${limits(fields)}${channel === "email" ? "\nIn the body, greet with {{first_name}} and end with {{unsubscribe_link}}." : ""}`;
+};
+const LANDING_ASK = `Write the event landing page. Mention what the campaign includes and its offer. The small print must say that attending does not guarantee admission. Fields:\n${limits(LANDING_FIELDS)}`;
+const BROCHURE_ASK = `Write a short digital brochure for this campaign. Fields:\n${limits(BROCHURE_FIELDS)}`;
+const FORM_ASK = `Design a short registration form with 4 to 7 fields. Include a required email field and one checkbox with purpose "email_consent" whose label asks permission to send email. All other fields have purpose "none". Only select fields have choices; give the others an empty list. The intro is at most 240 characters and the button at most 30.`;
+/** Our own ids: the model's could repeat. */
+const tidyForm = (form: z.infer<typeof formSchema>): FormContent => ({
+  ...form,
+  fields: form.fields.map(({ purpose, choices, ...f }, i) => ({
+    ...f, id: `field_${i + 1}`,
+    ...(purpose === "email_consent" ? { purpose } : {}),
+    ...(f.type === "select" ? { choices } : {}),
   })),
 });
 const conceptsSchema = z.object({
@@ -73,29 +89,31 @@ For each one write:
   }
 
   adCopy(ctx: GenerationContext, channel: ChannelId): Promise<CopyContent> {
-    const { label, format, fields } = CHANNELS[channel];
-    const email = channel === "email" ? "\nIn the body, greet with {{first_name}} and end with {{unsubscribe_link}}." : "";
-    return this.model.json(SYSTEM, `${this.context(ctx)}\n\nWrite ${label} copy (${format}). Fields:\n${limits(fields)}${email}`, copySchema(fields));
+    return this.model.json(SYSTEM, `${this.context(ctx)}\n\n${adAsk(channel)}`, copySchema(CHANNELS[channel].fields));
   }
 
   landingPage(ctx: GenerationContext): Promise<CopyContent> {
-    return this.model.json(SYSTEM, `${this.context(ctx)}\n\nWrite the event landing page. Mention what the campaign includes and its offer. The small print must say that attending does not guarantee admission. Fields:\n${limits(LANDING_FIELDS)}`, copySchema(LANDING_FIELDS));
+    return this.model.json(SYSTEM, `${this.context(ctx)}\n\n${LANDING_ASK}`, copySchema(LANDING_FIELDS));
   }
 
   brochure(ctx: GenerationContext): Promise<CopyContent> {
-    return this.model.json(SYSTEM, `${this.context(ctx)}\n\nWrite a short digital brochure for this campaign. Fields:\n${limits(BROCHURE_FIELDS)}`, copySchema(BROCHURE_FIELDS));
+    return this.model.json(SYSTEM, `${this.context(ctx)}\n\n${BROCHURE_ASK}`, copySchema(BROCHURE_FIELDS));
   }
 
   async form(ctx: GenerationContext): Promise<FormContent> {
-    const form = await this.model.json(SYSTEM, `${this.context(ctx)}\n\nDesign a short registration form with 4 to 7 fields. Include a required email field and one checkbox with purpose "email_consent" whose label asks permission to send email. All other fields have purpose "none". Only select fields have choices; give the others an empty list. The intro is at most 240 characters and the button at most 30.`, formSchema);
-    return {
-      ...form,
-      // Our own ids: the model's could repeat.
-      fields: form.fields.map(({ purpose, choices, ...f }, i) => ({
-        ...f, id: `field_${i + 1}`,
-        ...(purpose === "email_consent" ? { purpose } : {}),
-        ...(f.type === "select" ? { choices } : {}),
-      })),
-    };
+    return tidyForm(await this.model.json(SYSTEM, `${this.context(ctx)}\n\n${FORM_ASK}`, formSchema));
+  }
+
+  /** One request for everything: nine at once would use up a free key's allowance for the minute. */
+  async drafts(ctx: GenerationContext, jobs: DraftJob[]): Promise<Asset["content"][]> {
+    const parts = jobs.map(({ type, channel }) =>
+      type === "ad" ? { key: channel!, ask: adAsk(channel!), schema: copySchema(CHANNELS[channel!].fields) }
+      : type === "landing_page" ? { key: type, ask: LANDING_ASK, schema: copySchema(LANDING_FIELDS) }
+      : type === "brochure" ? { key: type, ask: BROCHURE_ASK, schema: copySchema(BROCHURE_FIELDS) }
+      : { key: type, ask: FORM_ASK, schema: formSchema });
+    const written = await this.model.json(SYSTEM,
+      `${this.context(ctx)}\n\nWrite every piece below for this one campaign. Keep the facts the same across them, but vary the wording.\n\n${parts.map((p) => `<piece key="${p.key}">\n${p.ask}\n</piece>`).join("\n\n")}`,
+      z.object(Object.fromEntries(parts.map((p) => [p.key, p.schema]))));
+    return parts.map((p) => (p.key === "form" ? tidyForm(written.form as z.infer<typeof formSchema>) : written[p.key] as CopyContent));
   }
 }

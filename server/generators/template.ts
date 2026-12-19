@@ -1,7 +1,7 @@
 import { charCount } from "../../shared/checks.ts";
 import { CHANNELS, isGraduate, ITEM_KINDS } from "../../shared/channels.ts";
 import { clock, longDate, shortDate } from "../../shared/dates.ts";
-import type { ApproachId, Brief, CampaignItem, ChannelId, Concept, CopyContent, ItemKind, ThemeId } from "../../shared/types.ts";
+import type { Asset, ApproachId, Brief, CampaignItem, ChannelId, Concept, CopyContent, ItemKind, ThemeId } from "../../shared/types.ts";
 import type { GenerationContext, OptionText, TextGenerator } from "./types.ts";
 
 /** First candidate that fits. If none does, cut the last one at a word boundary. */
@@ -275,5 +275,9 @@ export const templateGenerator: TextGenerator = {
         { id: "email_consent", label: "Yes, Connected University may email me about this event and my application. I can unsubscribe at any time.", type: "checkbox", required: false, purpose: "email_consent" },
       ],
     };
+  },
+  drafts(ctx, jobs) {
+    return Promise.all(jobs.map(({ type, channel }): Promise<Asset["content"]> =>
+      type === "ad" ? this.adCopy(ctx, channel!) : type === "landing_page" ? this.landingPage(ctx) : type === "brochure" ? this.brochure(ctx) : this.form(ctx)));
   },
 };

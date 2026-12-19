@@ -85,7 +85,8 @@ export interface Live {
   reach: number; impressions: number; clicks: number; started: number; registrations: number; spend: number; budget: number;
   goal: number; projected: number;
   channels: ChannelLive[];
-  series: { progress: number; registrations: number }[];
+  /** Evenly spaced readings from launch to now. `channels` is in the same order as `channels` above. */
+  series: { progress: number; registrations: number; spend: number; clicks: number; reach: number; channels: number[] }[];
   places: { name: string; registrations: number }[];
   latest: { id: number; place: string; channel: ChannelId }[];
   insight: string;

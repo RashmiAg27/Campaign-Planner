@@ -260,13 +260,14 @@ export class Planner {
       { type: "landing_page", channel: null }, { type: "form", channel: null },
       ...(plan.concept!.items.some((i) => i.kind === "brochure") ? [{ type: "brochure" as const, channel: null }] : []),
     ];
-    const drafts = await Promise.all(jobs.map(async (j) => ({ ...j, ...(await this.write(j, ctx)) })));
+    const { value, by } = await generate(this.generator, (g) => g.drafts(ctx, jobs));
+    const drafts = jobs.map((j, i) => ({ ...j, value: value[i], by }));
     transaction(this.db, () => {
       // Writing can take a while, so make sure the plan is still the one these drafts are for.
       if (ready(this.get(id)).fingerprint !== plan.fingerprint) throw new HttpError(409, STALE);
       const insert = this.db.prepare("INSERT INTO assets (id, plan_id, type, channel, content, status, version, attempt, generated_by, position) VALUES (?, ?, ?, ?, ?, 'draft', 1, 0, ?, ?)");
       drafts.forEach((d, i) => insert.run(`asset_${randomUUID().slice(0, 8)}`, id, d.type, d.channel, JSON.stringify(d.value), d.by, i));
-      this.log(user, "Generated drafts", plan.brief.title, id, { drafts: drafts.length, writtenBy: [...new Set(drafts.map((d) => d.by))] });
+      this.log(user, "Generated drafts", plan.brief.title, id, { drafts: drafts.length, writtenBy: [by] });
     });
     return this.get(id);
   }

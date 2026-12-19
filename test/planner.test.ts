@@ -345,7 +345,9 @@ describe("live results", () => {
         for (const key of ["registrations", "spend", "reach", "clicks"]) assert.ok(live[key] >= last[key], `${key} at ${share}`);
         assert.equal(live.registrations, live.channels.reduce((s: number, c: any) => s + c.registrations, 0));
         assert.equal(live.registrations, live.places.reduce((s: number, p: any) => s + p.registrations, 0));
-        assert.equal(live.registrations, live.series.at(-1).registrations);
+        const end = live.series.at(-1);
+        assert.deepEqual([end.registrations, end.clicks, end.reach], [live.registrations, live.clicks, live.reach]);
+        assert.deepEqual(end.channels, live.channels.map((c: any) => c.registrations));
         assert.ok(live.spend <= live.budget + 0.01);
         assert.deepEqual((await maya("GET", `/plans/${plan.id}`)).body.live, live, "a reload shows the same numbers");
         last = live;
@@ -548,6 +550,46 @@ describe("text providers", () => {
     assert.equal(createModel({ ANTHROPIC_API_KEY: "test", GEMINI_API_KEY: "test" })?.name, "Claude");
     assert.equal(createModel({ GEMINI_API_KEY: "test" })?.name, "Gemini");
     assert.equal(createGenerator(null).name, "Templates");
+  });
+  test("Gemini is called on v1beta, where its current models are", async (t) => {
+    let url = "";
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      url = String(input instanceof Request ? input.url : input);
+      return Response.json({ candidates: [{ content: { role: "model", parts: [{ text: "Hello" }] } }] });
+    });
+    assert.equal(await createModel({ GEMINI_API_KEY: "test" })!.converse({ system: "", turns: [{ from: "user", text: "Hi" }], tools: [], run: async () => "" }), "Hello");
+    assert.match(url, /\/v1beta\/models\/gemini-flash-latest:generateContent/);
+  });
+  test("when Gemini's main model is busy the backup answers, and a bad key is not retried", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const asked: string[] = [];
+    let status = 503;
+    t.mock.method(globalThis, "fetch", async (input: string | URL | Request) => {
+      const model = /models\/([^:]+):/.exec(String(input instanceof Request ? input.url : input))![1];
+      asked.push(model);
+      return model === "gemini-flash-latest" ? Response.json({ error: { code: status, message: "no" } }, { status })
+        : Response.json({ candidates: [{ content: { role: "model", parts: [{ text: "Hello" }] } }] });
+    });
+    const talk = { system: "", turns: [{ from: "user" as const, text: "Hi" }], tools: [], run: async () => "" };
+    const busy = createModel({ GEMINI_API_KEY: "test" })!;
+    assert.equal(await busy.converse(talk), "Hello");
+    assert.equal(await busy.converse(talk), "Hello");
+    assert.deepEqual(asked.splice(0), ["gemini-flash-latest", "gemini-flash-lite-latest", "gemini-flash-lite-latest"]);
+    status = 403;
+    await assert.rejects(createModel({ GEMINI_API_KEY: "test" })!.converse(talk));
+    assert.deepEqual(asked, ["gemini-flash-latest"]);
+  });
+  test("a campaign's drafts are written in one request, each in its own place", async () => {
+    let requests = 0;
+    const copy = (fields: { key: string }[], text: string) => Object.fromEntries(fields.map((f) => [f.key, text]));
+    const field = { id: "same", label: "Email", type: "email", required: true, purpose: "none", choices: [] };
+    const reply = { email: copy(CHANNELS.email.fields, "An email"), meta: copy(CHANNELS.meta.fields, "An ad"), form: { title: "T", intro: "I", submitLabel: "S", thankYou: "Y", fields: [field, { ...field, type: "checkbox", purpose: "email_consent" }] } };
+    const generator = createGenerator({ name: "Gemini", json: async (_s, _p, schema) => { requests++; return schema.parse(reply) as any; }, converse: async () => "" });
+    const ctx = { brief, concept: (await templateGenerator.concepts(brief))[0], attempt: 0 };
+    const { value, by } = await generate(generator, (g) => g.drafts(ctx, [{ type: "ad", channel: "meta" }, { type: "ad", channel: "email" }, { type: "form", channel: null }]));
+    assert.deepEqual([requests, by], [1, "Gemini"]);
+    assert.deepEqual(value.slice(0, 2), [reply.meta, reply.email]);
+    assert.deepEqual((value[2] as any).fields.map((f: any) => [f.id, f.purpose]), [["field_1", undefined], ["field_2", "email_consent"]]);
   });
   test("an AI draft is used, and a refusal falls back to templates", async () => {
     const copy = Object.fromEntries(CHANNELS.google_search.fields.map((f) => [f.key, "From the model"]));
