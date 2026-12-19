@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { after, before, describe, test } from "node:test";
-import { CHANNEL_IDS, CHANNELS, THEME_IDS } from "../shared/channels.ts";
+import { CHANNEL_IDS, CHANNELS, DESIGN_IDS } from "../shared/channels.ts";
 import { checkAsset, findPromise } from "../shared/checks.ts";
 import { eventInstant } from "../shared/dates.ts";
 import { allocate, totals } from "../shared/planning.ts";
-import type { Asset, Brief, FormContent } from "../shared/types.ts";
+import type { Asset, Brief, ChannelId, Concept, FormContent, Launch } from "../shared/types.ts";
 import { createApp } from "../server/app.ts";
-import { parseBrief } from "../server/chat.ts";
+import { readBrief } from "../server/agent/brief.ts";
+import { ClaudeModel } from "../server/ai/claude.ts";
+import { GeminiModel } from "../server/ai/gemini.ts";
+import { createModel } from "../server/ai/index.ts";
+import type { Conversation, Model } from "../server/ai/types.ts";
+import { renderArt } from "../server/creative.ts";
 import { openDb, type Db } from "../server/db.ts";
-import { ClaudeGenerator } from "../server/generators/claude.ts";
 import { createGenerator, generate } from "../server/generators/index.ts";
 import { templateGenerator } from "../server/generators/template.ts";
+import { readLive } from "../server/simulate.ts";
 
 const NOW = new Date("2026-12-19T15:00:00Z");
 const brief: Brief = {
@@ -20,30 +25,50 @@ const brief: Brief = {
   audience: "Working professionals", goal: 60, budget: 4000, channels: [...CHANNEL_IDS],
 };
 
+const RUN = 600_000;
 let server: Server;
 let db: Db;
 let base: string;
+let clock = NOW;
+/** Swapped in by tests that need an AI. Null is the offline assistant. */
+let ai: Model | null = null;
+const swappable: Model = {
+  name: "Claude",
+  json: async (...args) => { if (!ai) throw new Error("Claude is off"); return ai.json(...args); },
+  converse: async (c) => { if (!ai) throw new Error("Claude is off"); return ai.converse(c); },
+};
+let aiBase: string;
+let aiServer: Server;
+async function listen(model: Model | null, database: Db) {
+  const s = createApp(database, model, () => clock, RUN).listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  return { s, url: `http://127.0.0.1:${(s.address() as AddressInfo).port}/api` };
+}
 before(async () => {
   db = openDb(":memory:");
-  server = createApp(db, templateGenerator, () => NOW).listen(0, "127.0.0.1");
-  await new Promise((r) => server.once("listening", r));
-  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+  ({ s: server, url: base } = await listen(null, db));
+  ({ s: aiServer, url: aiBase } = await listen(swappable, openDb(":memory:")));
 });
-after(() => { server.close(); server.closeAllConnections(); });
+after(() => { for (const s of [server, aiServer]) { s.close(); s.closeAllConnections(); } });
 
 type Call = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
-const caller = (cookie = ""): Call => async (method, path, body) => {
-  const res = await fetch(base + path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+const caller = (cookie = "", url = base): Call => async (method, path, body) => {
+  const res = await fetch(url + path, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await res.text();
   return { status: res.status, body: text.startsWith("{") || text.startsWith("[") ? JSON.parse(text) : text };
 };
-async function signIn(userId: string) {
-  const res = await fetch(`${base}/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userId }) });
-  return caller(res.headers.get("set-cookie")!.split(";")[0]);
+async function signIn(userId: string, url = base) {
+  const res = await fetch(`${url}/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ userId }) });
+  return caller(res.headers.get("set-cookie")!.split(";")[0], url);
+}
+async function withConcept(call: Call, overrides: Partial<Brief> = {}) {
+  const { body: plan } = await call("POST", "/plans", { ...brief, ...overrides });
+  return (await call("PUT", `/plans/${plan.id}/concept`, { conceptId: plan.concepts[0].id })).body;
 }
 async function withDrafts(call: Call, overrides: Partial<Brief> = {}) {
-  const { body: plan } = await call("POST", "/plans", { ...brief, ...overrides });
+  const plan = await withConcept(call, overrides);
   await call("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint });
+  await call("PUT", `/plans/${plan.id}/design`, { design: "campus" });
   return (await call("POST", `/plans/${plan.id}/drafts`)).body;
 }
 async function approveAll(call: Call, plan: any) {
@@ -51,6 +76,10 @@ async function approveAll(call: Call, plan: any) {
   return (await call("GET", `/plans/${plan.id}`)).body;
 }
 const ad = (plan: any, channel: string): Asset => plan.assets.find((a: Asset) => a.channel === channel);
+async function launched(call: Call) {
+  const plan = await approveAll(call, await withDrafts(call));
+  return (await call("POST", `/plans/${plan.id}/launch`, { fingerprint: plan.fingerprint, confirm: true })).body;
+}
 const form = (plan: any): Asset => plan.assets.find((a: Asset) => a.type === "form");
 
 describe("content checks", () => {
@@ -76,7 +105,7 @@ describe("content checks", () => {
   });
 
   test("a form needs a real email-consent checkbox", async () => {
-    const content = await templateGenerator.form({ brief, theme: "stories", attempt: 0 });
+    const content = await templateGenerator.form({ brief, concept: (await templateGenerator.concepts(brief))[0], attempt: 0 });
     const rules = (c: FormContent) => checkAsset({ type: "form", channel: null, content: c }).map((i) => i.rule);
     assert.deepEqual(rules(content), []);
     assert.deepEqual(rules({ ...content, fields: content.fields.filter((f) => f.purpose !== "email_consent") }), ["consent"]);
@@ -85,8 +114,11 @@ describe("content checks", () => {
 
   test("every template passes the checks, for every message, channel and rewrite, with long inputs", async () => {
     const long = { ...brief, eventType: "Counseling session", program: "Undergraduate Admissions and Transfer", title: "Connected University Fall Open Day for Future Undergraduate Students", audience: "High school juniors and seniors".padEnd(190, " and friends") };
-    for (const b of [brief, long]) for (const theme of THEME_IDS) for (let attempt = 0; attempt < 6; attempt++) {
-      const ctx = { brief: b, theme, attempt };
+    for (const b of [brief, long]) for (const concept of await templateGenerator.concepts(b)) for (let attempt = 0; attempt < 6; attempt++) {
+      const ctx = { brief: b, concept, attempt };
+      const { theme } = concept;
+      for (const words of [concept.name, concept.pitch, concept.strength, concept.offer, concept.eligibility, ...concept.items.flatMap((i) => [i.title, i.detail])]) assert.equal(findPromise(words), null, words);
+      assert.deepEqual(checkAsset({ type: "brochure", channel: null, content: await templateGenerator.brochure(ctx) }), []);
       for (const channel of CHANNEL_IDS) assert.deepEqual(checkAsset({ type: "ad", channel, content: await templateGenerator.adCopy(ctx, channel) }), [], `${channel} ${theme} ${attempt}`);
       assert.deepEqual(checkAsset({ type: "landing_page", channel: null, content: await templateGenerator.landingPage(ctx) }), []);
       assert.deepEqual(checkAsset({ type: "form", channel: null, content: await templateGenerator.form(ctx) }), []);
@@ -101,11 +133,11 @@ describe("role access", () => {
     const plan = await withDrafts(maya);
     const asset = plan.assets[0];
     const routes: [string, string, unknown?][] = [
-      ["GET", "/plans"], ["POST", "/plans", brief], ["GET", `/plans/${plan.id}`], ["PATCH", `/plans/${plan.id}`, { theme: "careers" }], ["PUT", `/plans/${plan.id}/brief`, brief],
+      ["GET", "/plans"], ["POST", "/plans", brief], ["GET", `/plans/${plan.id}`], ["PUT", `/plans/${plan.id}/concept`, { conceptId: "idea_1" }], ["PATCH", `/plans/${plan.id}/concept`, { name: "x" }], ["PUT", `/plans/${plan.id}/design`, { design: "mosaic" }], ["POST", `/plans/${plan.id}/more-designs`], ["GET", `/plans/${plan.id}/designs/mosaic`], ["PUT", `/plans/${plan.id}/brief`, brief],
       ["PATCH", `/plans/${plan.id}/options/${plan.options[0].id}`, { budget: 1 }], ["POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint }], ["POST", `/plans/${plan.id}/reopen`],
-      ["POST", `/plans/${plan.id}/drafts`], ["POST", `/plans/${plan.id}/launch`, { fingerprint: plan.fingerprint, confirm: true }], ["POST", `/plans/${plan.id}/advance`, { days: 1 }],
+      ["POST", `/plans/${plan.id}/drafts`], ["POST", `/plans/${plan.id}/launch`, { fingerprint: plan.fingerprint, confirm: true }], ["POST", `/plans/${plan.id}/shift`, { requestId: "a", from: "meta", to: "email", amount: 1 }], ["POST", `/plans/${plan.id}/pause`, { requestId: "a", channel: "meta", paused: true }],
       ["PUT", `/assets/${asset.id}`, { version: 1, content: asset.content }], ["POST", `/assets/${asset.id}/approve`, { version: 1 }], ["POST", `/assets/${asset.id}/regenerate`, { version: 1 }],
-      ["GET", `/assets/${asset.id}/artwork.svg`], ["GET", "/audit"], ["GET", "/chat"], ["POST", "/chat", { message: "launch", planId: plan.id }],
+      ["GET", `/assets/${asset.id}/artwork.svg`], ["GET", "/audit"], ["GET", "/chats"], ["POST", "/chats"], ["POST", "/chats/x/messages", { message: "launch" }], ["POST", "/chats/x/confirm", { messageId: 1 }], ["POST", "/chats/x/sync", {}],
     ];
     for (const [method, path, body] of routes) assert.equal((await jordan(method, path, body)).status, 403, `${method} ${path}`);
     assert.equal((await maya("GET", `/plans/${plan.id}`)).body.fingerprint, plan.fingerprint);
@@ -121,7 +153,7 @@ describe("role access", () => {
 describe("approval gates", () => {
   test("a plan over budget or with nothing selected can't be approved", async () => {
     const maya = await signIn("u_maya");
-    let { body: plan } = await maya("POST", "/plans", brief);
+    let plan = await withConcept(maya);
     assert.ok(plan.options.length >= 4 && plan.options.length <= 6);
     plan = (await maya("PATCH", `/plans/${plan.id}/options/${plan.options[0].id}`, { budget: 5000, selected: true })).body;
     const over = await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint });
@@ -133,15 +165,17 @@ describe("approval gates", () => {
 
   test("drafts need an approved plan, and an approved plan is locked", async () => {
     const maya = await signIn("u_maya");
-    const { body: plan } = await maya("POST", "/plans", brief);
+    const plan = await withConcept(maya);
     assert.equal((await maya("POST", `/plans/${plan.id}/drafts`)).status, 409);
     await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint });
+    assert.match((await maya("POST", `/plans/${plan.id}/drafts`)).body.error, /Choose a design/);
+    assert.equal((await maya("PATCH", `/plans/${plan.id}/concept`, { name: "New name" })).status, 409);
     assert.equal((await maya("PATCH", `/plans/${plan.id}/options/${plan.options[0].id}`, { budget: 1 })).status, 409);
   });
 
   test("you can't approve a plan that changed after you reviewed it", async () => {
     const maya = await signIn("u_maya");
-    const { body: plan } = await maya("POST", "/plans", brief);
+    const plan = await withConcept(maya);
     await maya("PATCH", `/plans/${plan.id}/options/${plan.options[0].id}`, { budget: 700 });
     assert.equal((await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint })).status, 409);
   });
@@ -194,10 +228,6 @@ describe("launch", () => {
     assert.deepEqual(live.body.launches.map((l: any) => l.channel), plan.options.filter((o: any) => o.selected).map((o: any) => o.channel));
     assert.equal((await go({ fingerprint: live.body.fingerprint, confirm: true })).status, 409);
     assert.equal((await maya("PUT", `/assets/${plan.assets[0].id}`, { version: 1, content: plan.assets[0].content })).status, 409);
-
-    const done = (await maya("POST", `/plans/${plan.id}/advance`, { days: 90 })).body.results;
-    assert.equal(done.day, done.totalDays);
-    assert.equal(done.registrations, done.channels.reduce((s: number, c: any) => s + c.registrations, 0));
   });
 
   test("the checks run again at launch, even if an asset was marked approved some other way", async () => {
@@ -256,44 +286,273 @@ describe("planning", () => {
   });
 });
 
-describe("chat", () => {
-  test("reads the brief from plain language", () => {
-    const parsed = parseBrief("Plan a webinar for the Online MBA on Jan 14 with $4,000", NOW);
-    assert.ok("brief" in parsed);
-    assert.deepEqual([parsed.brief.eventType, parsed.brief.program, parsed.brief.date, parsed.brief.budget], ["Webinar", "Online MBA", "2027-01-14", 4000]);
-    assert.ok(totals(Object.values(allocate(parsed.brief, "balanced"))).registrations >= parsed.brief.goal, "the assumed goal is affordable");
-    const big = parseBrief("Plan an open day for undergraduate admissions on March 6 2027 with $1.3M and 5,000 registrations", NOW);
-    assert.ok("brief" in big);
-    assert.deepEqual([big.brief.budget, big.brief.goal, big.brief.date], [1_300_000, 5000, "2027-03-06"]);
-  });
-  test("never approves or launches by itself: it only offers a button", async () => {
+describe("campaigns and designs", () => {
+  test("campaigns differ in what they include, and every one includes the event itself", async () => {
     const maya = await signIn("u_maya");
-    const say = async (message: string, planId: string | null) => (await maya("POST", "/chat", { message, planId })).body;
-    const planned = await say("Plan a webinar for the Online MBA on Jan 14 with $4,000", null);
-    assert.equal(planned.messages.at(-1).action.type, "approve_plan");
-    await say("approve the plan", planned.planId);
-    let plan = (await maya("GET", `/plans/${planned.planId}`)).body;
-    assert.equal(plan.status, "planning");
-    await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: planned.messages.at(-1).action.fingerprint });
-    plan = (await maya("POST", `/plans/${plan.id}/drafts`)).body;
-    assert.equal((await say("launch it", plan.id)).messages.at(-1).action, null);
-    await approveAll(maya, plan);
-    const offer = (await say("launch it", plan.id)).messages.at(-1);
-    assert.equal(offer.action.type, "launch");
-    assert.equal((await maya("GET", `/plans/${plan.id}`)).body.status, "approved");
+    const { body: plan } = await maya("POST", "/plans", brief);
+    const concepts: Concept[] = plan.concepts;
+    assert.ok(concepts.length >= 3);
+    for (const c of concepts) {
+      assert.ok(c.items.some((i) => i.title === brief.title) && c.items.length >= 3 && c.offer && c.eligibility, c.name);
+    }
+    assert.equal(new Set(concepts.map((c) => c.items.map((i) => i.title).join())).size, concepts.length);
+    assert.match((await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint })).body.error, /Choose a campaign/);
+  });
+  test("a campaign can be changed, but not approved while it makes a promise", async () => {
+    const maya = await signIn("u_maya");
+    let plan = await withConcept(maya);
+    plan = (await maya("PATCH", `/plans/${plan.id}/concept`, { add: { kind: "webinar", title: "Housing explained", detail: "With the housing team" } })).body;
+    assert.ok(plan.concept.items.some((i: any) => i.title === "Housing explained"));
+    plan = (await maya("PATCH", `/plans/${plan.id}/concept`, { remove: plan.concept.items[0].id, offer: "Guaranteed admission for everyone" })).body;
+    const refused = await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint });
+    assert.equal(refused.status, 422);
+    assert.match(refused.body.error, /promises/);
+  });
+  test("a brochure is drafted only when the campaign includes one", async () => {
+    const maya = await signIn("u_maya");
+    const has = (p: any) => p.assets.some((a: Asset) => a.type === "brochure");
+    assert.ok(has(await withDrafts(maya)));
+    let plan = await withConcept(maya);
+    plan = (await maya("PATCH", `/plans/${plan.id}/concept`, { remove: plan.concept.items.find((i: any) => i.kind === "brochure").id })).body;
+    await maya("POST", `/plans/${plan.id}/approve`, { fingerprint: plan.fingerprint });
+    await maya("PUT", `/plans/${plan.id}/design`, { design: "sunrise" });
+    assert.equal(has((await maya("POST", `/plans/${plan.id}/drafts`)).body), false);
+  });
+  test("changing the design withdraws approval from drafts with artwork, and only those", async () => {
+    const maya = await signIn("u_maya");
+    let plan = await approveAll(maya, await withDrafts(maya));
+    plan = (await maya("PUT", `/plans/${plan.id}/design`, { design: "mosaic" })).body;
+    assert.deepEqual(plan.assets.filter((a: Asset) => a.status === "approved").map((a: Asset) => a.channel ?? a.type).sort(), ["form", "google_search"]);
+  });
+  test("designs are distinct, repeatable and safe to show", () => {
+    const art = (design: (typeof DESIGN_IDS)[number], round = 0) => renderArt({ design, round, headline: '<script>"&', detail: "d", cta: "Go", width: 1080, height: 1080, seed: 3 });
+    assert.equal(new Set(DESIGN_IDS.flatMap((d) => [art(d), art(d, 1)])).size, DESIGN_IDS.length * 2);
+    assert.equal(art("campus"), art("campus"));
+    assert.ok(!art("campus").includes("<script"));
+  });
+});
+
+describe("live results", () => {
+  test("numbers move with the clock, never fall, and stop at the event", async () => {
+    const maya = await signIn("u_maya");
+    const plan = await launched(maya);
+    let last = plan.live;
+    assert.equal(last.registrations, 0);
+    try {
+      for (const share of [0.1, 0.3, 0.31, 0.6, 1, 2]) {
+        clock = new Date(NOW.getTime() + share * RUN);
+        const { live } = (await maya("GET", `/plans/${plan.id}`)).body;
+        for (const key of ["registrations", "spend", "reach", "clicks"]) assert.ok(live[key] >= last[key], `${key} at ${share}`);
+        assert.equal(live.registrations, live.channels.reduce((s: number, c: any) => s + c.registrations, 0));
+        assert.equal(live.registrations, live.places.reduce((s: number, p: any) => s + p.registrations, 0));
+        assert.equal(live.registrations, live.series.at(-1).registrations);
+        assert.ok(live.spend <= live.budget + 0.01);
+        assert.deepEqual((await maya("GET", `/plans/${plan.id}`)).body.live, live, "a reload shows the same numbers");
+        last = live;
+      }
+      assert.ok(last.ended && last.registrations > 0 && Math.abs(last.spend - last.budget) < 0.01);
+      assert.equal((await maya("POST", `/plans/${plan.id}/pause`, { requestId: "late", channel: "meta", paused: true })).status, 409);
+    } finally { clock = NOW; }
+  });
+  test("moving budget keeps the total, changes the forecast, respects what's left, and happens once", async () => {
+    const maya = await signIn("u_maya");
+    const plan = await launched(maya);
+    const shift = (body: object) => maya("POST", `/plans/${plan.id}/shift`, { requestId: "one", from: "meta", to: "email", amount: 100, ...body });
+    try {
+      clock = new Date(NOW.getTime() + 0.4 * RUN);
+      const before = (await maya("GET", `/plans/${plan.id}`)).body.live;
+      const channel = (live: any, id: ChannelId) => live.channels.find((c: any) => c.channel === id);
+      assert.equal((await shift({ amount: 1_000_000 })).status, 422);
+      const { live } = (await shift({})).body;
+      assert.equal(live.budget, before.budget);
+      assert.equal(live.registrations, before.registrations, "what already happened doesn't change");
+      assert.ok(channel(live, "email").projected > channel(before, "email").projected);
+      assert.ok(channel(live, "meta").projected < channel(before, "meta").projected);
+      assert.equal((await shift({})).status, 409);
+      await maya("POST", `/plans/${plan.id}/pause`, { requestId: "two", channel: "linkedin", paused: true });
+      clock = new Date(NOW.getTime() + 0.8 * RUN);
+      const later = (await maya("GET", `/plans/${plan.id}`)).body.live;
+      assert.equal(channel(later, "linkedin").spend, channel(live, "linkedin").spend);
+      assert.ok(channel(later, "meta").spend > channel(live, "meta").spend);
+      assert.ok((await maya("GET", `/audit?planId=${plan.id}`)).body.some((e: any) => e.action === "Moved live budget"));
+    } finally { clock = NOW; }
+  });
+  test("a suggested move is always one that can be made", () => {
+    for (let n = 0; n < 60; n++) {
+      const launches: Launch[] = CHANNEL_IDS.map((c) => ({ id: `l${n}${c}`, channel: c, externalId: "", budget: 6000, target: Math.floor(6000 / CHANNELS[c].cpr), launchedAt: NOW.toISOString(), url: "" }));
+      const live = readLive({ brief, launches, adjustments: [], now: new Date(NOW.getTime() + 0.5 * RUN), runMs: RUN });
+      const s = live.suggestion;
+      if (!s) continue;
+      const from = live.channels.find((c) => c.channel === s.from)!;
+      assert.ok(s.from !== s.to && s.amount <= from.budget - from.spend);
+    }
+  });
+});
+
+describe("the conversation", () => {
+  const last = (view: any) => view.messages.at(-1);
+  test("reads a brief from plain language, and a bare answer to the current question", () => {
+    const big = readBrief("Open day for undergraduates on March 6 2027 with $1.3M and 5,000 registrations", NOW);
+    assert.deepEqual(big, { eventType: "Open day", program: "Undergraduate Admissions", date: "2027-03-06", budget: 1_300_000, goal: 5000 });
+    assert.deepEqual(readBrief("a webinar for the Online MBA on Jan 14 at 6:30pm, $4k", NOW), { eventType: "Webinar", program: "Online MBA", date: "2027-01-14", time: "18:30", budget: 4000 });
+    assert.deepEqual(readBrief("5,000", NOW, "goal"), { goal: 5000 });
+    assert.deepEqual(readBrief("about 20k", NOW, "budget"), { budget: 20_000 });
+    assert.deepEqual(readBrief("everything except LinkedIn", NOW, "channels").channels, CHANNEL_IDS.filter((c) => c !== "linkedin"));
+    assert.deepEqual(readBrief("what do you suggest?", NOW, "goal"), {});
+  });
+
+  test("goes from a sentence to a live campaign, with a button before every approval and launch", async () => {
+    const maya = await signIn("u_maya");
+    let { body: view } = await maya("POST", "/chats");
+    const id = view.id;
+    const say = async (message: string) => (view = (await maya("POST", `/chats/${id}/messages`, { message })).body);
+    const press = async () => { const { status, body } = await maya("POST", `/chats/${id}/confirm`, { messageId: last(view).id }); assert.equal(status, 200, body.error); return (view = body); };
+    assert.deepEqual(last(view).card, { type: "question", field: "eventType" });
+    await say("A webinar for the Online MBA on Jan 14 with $4,000 and 60 registrations");
+    assert.deepEqual(last(view).card, { type: "question", field: "audience" });
+    view = (await maya("POST", `/chats/${id}/answer`, { patch: { audience: "Working professionals" }, label: "Working professionals" })).body;
+    assert.deepEqual(last(view).card, { type: "question", field: "channels" });
+    await say("all of them");
+    assert.equal(last(view).card.type, "brief");
+    await say("show me campaigns");
+    assert.equal(last(view).card.type, "concepts");
+    await say("the second one");
+    assert.equal(view.plan.concept.id, "idea_2");
+    const { offer } = view.plan.concept;
+    await say("what does the offer include?");
+    assert.equal(view.plan.concept.offer, offer, "a question changes nothing");
+    assert.ok(last(view).text.includes(offer));
+    await say("add a webinar about employer support");
+    assert.ok(view.plan.concept.items.some((i: any) => i.title === "Employer support"));
+    await say("approve it");
+    assert.deepEqual([last(view).card.type, view.plan.status], ["confirm", "planning"]);
+    await press();
+    assert.deepEqual([last(view).card.type, view.plan.status], ["designs", "approved"]);
+    await say("mosaic please");
+    assert.equal(last(view).card.type, "review");
+    await say("launch it");
+    assert.equal(last(view).card, null);
+    assert.match(last(view).text, /waiting for approval/);
+    await say("approve the drafts");
+    assert.ok(view.plan.assets.every((a: Asset) => a.status === "draft"));
+    await press();
+    await say("launch it");
+    assert.deepEqual([last(view).card.type, view.plan.status], ["confirm", "approved"]);
+    const button = last(view).id;
+    await press();
+    assert.deepEqual([last(view).card.type, view.plan.status], ["live", "launched"]);
+    assert.equal((await maya("POST", `/chats/${id}/confirm`, { messageId: button })).status, 409);
+    try {
+      clock = new Date(NOW.getTime() + 0.5 * RUN);
+      view = (await maya("POST", `/chats/${id}/sync`, {})).body;
+      assert.match(last(view).text, /^Halfway/);
+      const count = view.messages.length;
+      assert.equal((await maya("POST", `/chats/${id}/sync`, {})).body.messages.length, count, "an update is posted once");
+      await say("how much have we spent?");
+      assert.ok(last(view).text.includes(`$${Math.round(view.plan.live.spend).toLocaleString("en-US")}`));
+      await say("write me a poem");
+      assert.match(last(view).text, /can't answer that offline/);
+      await say("pause email");
+      assert.equal(view.plan.live.channels.find((c: any) => c.channel === "email").paused, false);
+      await press();
+      assert.equal(view.plan.live.channels.find((c: any) => c.channel === "email").paused, true);
+    } finally { clock = NOW; }
+  });
+
+  test("a confirm button stops working if the campaign changed after it was shown", async () => {
+    const maya = await signIn("u_maya");
+    let { body: view } = await maya("POST", "/chats");
+    await maya("POST", `/chats/${view.id}/answer`, { patch: brief, label: "All of it" });
+    view = (await maya("POST", `/chats/${view.id}/campaigns`)).body;
+    await maya("PUT", `/plans/${view.plan.id}/concept`, { conceptId: "idea_1" });
+    view = (await maya("POST", `/chats/${view.id}/messages`, { message: "approve" })).body;
+    await maya("PATCH", `/plans/${view.plan.id}/concept`, { offer: "Something else" });
+    assert.equal((await maya("POST", `/chats/${view.id}/confirm`, { messageId: last(view).id })).status, 409);
+  });
+
+  test("past dates are refused, and conversations are private", async () => {
+    const maya = await signIn("u_maya");
+    const { body: view } = await maya("POST", "/chats");
+    assert.equal((await maya("POST", `/chats/${view.id}/answer`, { patch: { date: "2026-01-01" }, label: "Jan 1" })).status, 422);
+    assert.equal((await (await signIn("u_sam"))("GET", `/chats/${view.id}`)).status, 404);
+  });
+});
+
+describe("with an AI", () => {
+  const scripted = (converse: (c: Conversation) => Promise<string>): Model => ({ name: "Claude", json: async () => { throw new Error("Claude is off"); }, converse });
+  const start = async () => {
+    const maya = await signIn("u_maya", aiBase);
+    const { body: view } = await maya("POST", "/chats");
+    await maya("POST", `/chats/${view.id}/answer`, { patch: brief, label: "All of it" });
+    const { body } = await maya("POST", `/chats/${view.id}/campaigns`);
+    return { maya, id: view.id, say: async (message: string) => (await maya("POST", `/chats/${view.id}/messages`, { message })).body, plan: body.plan };
+  };
+
+  test("the AI changes the campaign through tools, but can't approve it", async () => {
+    const { say } = await start();
+    const results: any[] = [];
+    ai = scripted(async ({ run, turns }) => {
+      assert.match(turns.at(-1)!.text, /<state>/);
+      for (const [tool, input] of [["choose_campaign", { id: "idea_1" }], ["edit_campaign", { offer: "Coffee with an alum" }], ["approve_plan", {}], ["set_channel", { channel: "fax" }], ["ask_to_confirm", { action: "approve_campaign" }]] as const) results.push(JSON.parse(await run(tool, input)));
+      return "I've set the offer. Press the button when you're ready.";
+    });
+    const view = await say("Go with the first and offer coffee with an alum, then approve it");
+    assert.deepEqual(results.map((r) => r.ok), [true, true, false, false, true]);
+    assert.deepEqual([view.plan.concept.offer, view.plan.status], ["Coffee with an alum", "planning"]);
+    assert.equal(view.messages.at(-1).card.type, "confirm");
+  });
+  test("if the AI fails before doing anything, the offline assistant answers. If it fails halfway, nothing is repeated", async () => {
+    const { say } = await start();
+    ai = scripted(async () => { throw new Error("secret internal detail"); });
+    let view = await say("the first one");
+    assert.equal(view.plan.concept.id, "idea_1");
+    assert.match(view.messages.at(-1).text, /couldn't use Claude/);
+    assert.ok(!view.messages.at(-1).text.includes("secret"));
+    ai = scripted(async ({ run }) => { await run("edit_campaign", { add: [{ kind: "webinar", title: "Only once", detail: "d" }] }); throw new Error("dropped"); });
+    view = await say("add a webinar called Only once");
+    assert.equal(view.plan.concept.items.filter((i: any) => i.title === "Only once").length, 1);
+  });
+  test("Claude and Gemini run the same loop: call a tool, return its result, then answer", async () => {
+    const turns = [{ from: "agent" as const, text: "Hi" }, { from: "user" as const, text: "Pause email" }];
+    const { TOOL_SPECS: tools } = await import("../server/agent/tools.ts");
+    const calls: unknown[] = [];
+    const conversation: Conversation = { system: "s", turns, tools, run: async (...args) => { calls.push(args); return "done"; } };
+    const sent: any[] = [];
+    const claude = new ClaudeModel({ messages: { create: async (body: any) => {
+      sent.push(structuredClone(body));
+      return sent.length === 1 ? { stop_reason: "tool_use", content: [{ type: "thinking", thinking: "", signature: "x" }, { type: "tool_use", id: "t1", name: "more_designs", input: {} }] } : { stop_reason: "end_turn", content: [{ type: "text", text: "Answer" }] };
+    } } } as any);
+    assert.equal(await claude.converse(conversation), "Answer");
+    assert.equal(sent[0].messages[0].role, "user");
+    assert.equal(sent[1].messages[1].content[0].type, "thinking");
+    assert.deepEqual(sent[1].messages[2].content, [{ type: "tool_result", tool_use_id: "t1", content: "done" }]);
+    for (const t of sent[0].tools) assert.equal(t.input_schema.type, "object", t.name);
+
+    const asked: any[] = [];
+    const content = { role: "model", parts: [{ functionCall: { id: "g1", name: "more_designs", args: {} }, thoughtSignature: "y" }] };
+    const gemini = new GeminiModel({ models: { generateContent: async (body: any) => {
+      asked.push(structuredClone(body));
+      return asked.length === 1 ? { functionCalls: [content.parts[0].functionCall], candidates: [{ content }] } : { text: "Answer" };
+    } } } as any, "test");
+    assert.equal(await gemini.converse(conversation), "Answer");
+    assert.deepEqual(asked[1].contents.slice(1), [content, { role: "user", parts: [{ functionResponse: { id: "g1", name: "more_designs", response: { output: "done" } } }] }]);
+    assert.equal(calls.length, 2);
   });
 });
 
 describe("text providers", () => {
-  test("templates are the default, and a missing key falls back to them", () => {
-    assert.equal(createGenerator({}).name, "Templates");
-    assert.equal(createGenerator({ TEXT_PROVIDER: "claude" }).name, "Templates");
-    assert.equal(createGenerator({ TEXT_PROVIDER: "claude", ANTHROPIC_API_KEY: "test" }).name, "Claude");
+  test("the provider follows the keys, and no key means offline", () => {
+    assert.equal(createModel({}), null);
+    assert.equal(createModel({ AI_PROVIDER: "gemini" }), null);
+    assert.equal(createModel({ ANTHROPIC_API_KEY: "test", AI_PROVIDER: "offline" }), null);
+    assert.equal(createModel({ ANTHROPIC_API_KEY: "test", GEMINI_API_KEY: "test" })?.name, "Claude");
+    assert.equal(createModel({ GEMINI_API_KEY: "test" })?.name, "Gemini");
+    assert.equal(createGenerator(null).name, "Templates");
   });
-  test("a Claude reply is used, and a refusal or failure falls back to templates", async () => {
+  test("an AI draft is used, and a refusal falls back to templates", async () => {
     const copy = Object.fromEntries(CHANNELS.google_search.fields.map((f) => [f.key, "From the model"]));
-    const fake = (reply: object) => new ClaudeGenerator({ messages: { parse: async () => reply } } as any);
-    const ctx = { brief, theme: "stories" as const, attempt: 0 };
+    const fake = (reply: object) => createGenerator(new ClaudeModel({ messages: { parse: async () => reply } } as any));
+    const ctx = { brief, concept: (await templateGenerator.concepts(brief))[0], attempt: 0 };
     const ok = await generate(fake({ stop_reason: "end_turn", parsed_output: copy }), (g) => g.adCopy(ctx, "google_search"));
     assert.deepEqual([ok.by, ok.value.headline1], ["Claude", "From the model"]);
     const refused = await generate(fake({ stop_reason: "refusal", parsed_output: null }), (g) => g.adCopy(ctx, "google_search"));

@@ -1,4 +1,4 @@
-import { CHANNELS, LANDING_FIELDS, type CopyField } from "./channels.ts";
+import { BROCHURE_FIELDS, CHANNELS, LANDING_FIELDS, type CopyField } from "./channels.ts";
 import type { Asset, FormContent, Issue } from "./types.ts";
 
 /** Count what a person would call characters, so an emoji is one, not two. */
@@ -72,7 +72,7 @@ function checkForm(form: FormContent): Issue[] {
 }
 
 export const fieldsFor = (asset: Pick<Asset, "type" | "channel">): CopyField[] =>
-  asset.type === "ad" ? CHANNELS[asset.channel!].fields : asset.type === "landing_page" ? LANDING_FIELDS : [];
+  asset.type === "ad" ? CHANNELS[asset.channel!].fields : asset.type === "landing_page" ? LANDING_FIELDS : asset.type === "brochure" ? BROCHURE_FIELDS : [];
 
 /** The step 4 checks. The server calls this before every approval and again at launch; the UI only previews it. */
 export function checkAsset(asset: Pick<Asset, "type" | "channel" | "content">): Issue[] {
@@ -82,4 +82,4 @@ export function checkAsset(asset: Pick<Asset, "type" | "channel" | "content">): 
 }
 
 export const assetName = (a: Pick<Asset, "type" | "channel">) =>
-  a.channel === "organic" ? "Organic social post" : a.channel === "email" ? "Email invitation" : a.type === "ad" ? `${CHANNELS[a.channel!].label} ad` : a.type === "landing_page" ? "Landing page" : "Registration form";
+  a.channel === "organic" ? "Organic social post" : a.channel === "email" ? "Email invitation" : a.type === "ad" ? `${CHANNELS[a.channel!].label} ad` : a.type === "landing_page" ? "Landing page" : a.type === "brochure" ? "Digital brochure" : "Registration form";

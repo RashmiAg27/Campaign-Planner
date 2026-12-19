@@ -1,15 +1,14 @@
 import { CHANNELS } from "../../shared/channels.ts";
-import type { Asset, CopyContent, FormContent } from "../../shared/types.ts";
-import type { PlanView } from "./api.ts";
+import type { Asset, CopyContent, FormContent, Plan } from "../../shared/types.ts";
 
 /** Roughly how each asset looks where people will meet it. */
-export function Preview({ asset, content, plan }: { asset: Asset; content: Asset["content"]; plan: PlanView }) {
+export function Preview({ asset, content, plan }: { asset: Asset; content: Asset["content"]; plan: Plan }) {
   const src = `/api/assets/${asset.id}/artwork.svg?v=${asset.version}`;
-  const hasArt = asset.type === "landing_page" || (asset.type === "ad" && !!CHANNELS[asset.channel!].art);
+  const hasArt = asset.type === "landing_page" || asset.type === "brochure" || (asset.type === "ad" && !!CHANNELS[asset.channel!].art);
   return (
     <section className={`preview ${asset.channel ?? asset.type}`} aria-label="Preview">
       {asset.type === "form" ? <FormPreview form={content as FormContent} /> : <Copy asset={asset} c={content as CopyContent} src={src} alt={`Campaign artwork for ${plan.brief.title}`} />}
-      {hasArt && <p className="art-link"><a href={src} download={`${(asset.channel ?? "landing-page").replace("_", "-")}.svg`}>Download artwork</a></p>}
+      {hasArt && <p className="art-link"><a href={src} download={`${(asset.channel ?? asset.type).replace("_", "-")}.svg`}>Download artwork</a></p>}
     </section>
   );
 }
@@ -22,6 +21,9 @@ function Copy({ asset, c, src, alt }: { asset: Asset; c: CopyContent; src: strin
   const art = <img src={src} alt={asset.channel === "organic" ? c.altText : alt} />;
   if (asset.type === "landing_page") {
     return <article className="mock landing">{art}<div><h3>{c.headline}</h3><p className="lead">{c.subheadline}</p><p className="pre">{c.body}</p><ul><li>{c.point1}</li><li>{c.point2}</li><li>{c.point3}</li></ul><span className="mock-button">{c.cta}</span><p className="small">{c.disclaimer}</p></div></article>;
+  }
+  if (asset.type === "brochure") {
+    return <article className="mock brochure">{art}<div><h3>{c.title}</h3><p className="lead">{c.intro}</p>{[1, 2, 3].map((n) => <section key={n}><h4>{c[`section${n}Title`]}</h4><p>{c[`section${n}`]}</p></section>)}<p className="offer"><strong>{c.offer}</strong><br />{c.eligibility}</p><span className="mock-button">{c.cta}</span></div></article>;
   }
   switch (asset.channel) {
     case "google_search":

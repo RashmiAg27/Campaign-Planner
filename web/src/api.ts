@@ -1,7 +1,5 @@
 import type { ChannelId, Plan } from "../../shared/types.ts";
 
-export type PlanView = Plan & { fingerprint: string };
-
 export class ApiError extends Error {
   status: number;
   issues: { field?: string; message: string }[];
@@ -12,7 +10,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T = PlanView>(method: string, path: string, body?: unknown): Promise<T> {
+export async function api<T = Plan>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, { method, headers: body === undefined ? {} : { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });

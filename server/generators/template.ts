@@ -1,7 +1,7 @@
 import { charCount } from "../../shared/checks.ts";
-import { CHANNELS, isGraduate } from "../../shared/channels.ts";
+import { CHANNELS, isGraduate, ITEM_KINDS } from "../../shared/channels.ts";
 import { clock, longDate, shortDate } from "../../shared/dates.ts";
-import type { Brief, ChannelId, CopyContent, ThemeId } from "../../shared/types.ts";
+import type { ApproachId, Brief, CampaignItem, ChannelId, Concept, CopyContent, ItemKind, ThemeId } from "../../shared/types.ts";
 import type { GenerationContext, OptionText, TextGenerator } from "./types.ts";
 
 /** First candidate that fits. If none does, cut the last one at a word boundary. */
@@ -70,8 +70,86 @@ const pick = <T>(list: T[], i: number) => list[i % list.length];
 /** "Parents of..." to "parents of...", but leave "MBA" alone. */
 const lower = (s: string) => (/^[A-Z][a-z]/.test(s) ? s.charAt(0).toLowerCase() + s.slice(1) : s);
 
+const sentence = (s: string) => (/[.?!]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`);
+
+type Item = [ItemKind, string, string];
+interface Idea { name: string; pitch: string; strength: string; theme: ThemeId; approach: ApproachId; items: Item[]; offer: string }
+
+const IDEAS: Idea[] = [
+  {
+    name: "A day in the life", theme: "stories", approach: "balanced",
+    pitch: "Current students show what an ordinary week is really like, then take questions.",
+    strength: "Students trust other students more than they trust a college's own ads.",
+    items: [["webinar", "Ask a first-year anything", "Four current students, no script, live questions."], ["class", "Sit in on a real class", "A 30-minute first-year class, taught as usual."], ["brochure", "First year, honestly", "A week-by-week look at first year, written with students."]],
+    offer: "Application fee waived for everyone who attends",
+  },
+  {
+    name: "College costs, made clear", theme: "affordability", approach: "low_cost",
+    pitch: "Families leave knowing what a year costs and which deadlines matter.",
+    strength: "Cost is often the first worry for families, and it brings parents into the conversation.",
+    items: [["webinar", "Aid and scholarships explained", "How aid works, which forms matter and when they are due."], ["session", "Your costs, one to one", "20 minutes with an aid advisor, with your own questions."], ["brochure", "The plain-language cost guide", "A full year of costs, line by line, with a checklist."]],
+    offer: "A free one-to-one cost session, with an interpreter if you need one",
+  },
+  {
+    name: "Find your people", theme: "belonging", approach: "reach",
+    pitch: "A lively look at clubs, housing and the people you would meet.",
+    strength: "Pictures of real campus life travel well on social, so this reaches the most new students.",
+    items: [["tour", "Student-led campus tour", "Small groups, led by students, ending at the dining hall."], ["event", "Club and housing fair", "Forty clubs and the housing team in one place."], ["webinar", "Parents' evening online", "Safety, support and housing, for families who can't travel."]],
+    offer: "Free lunch for each student and one guest",
+  },
+  {
+    name: "Try a major", theme: "careers", approach: "balanced",
+    pitch: "Students test a subject for an hour before they choose it.",
+    strength: "It helps students who haven't decided, and shows you what each person is interested in.",
+    items: [["class", "Choose a taster class", "Short classes across six subjects, taught by faculty."], ["session", "Meet a career advisor", "Talk through where your interests could lead."], ["webinar", "Alumni on changing their minds", "Graduates on how their plans changed while studying."], ["brochure", "The subject explorer", "Every major on one page each, with questions to ask."]],
+    offer: "Priority booking for a fall class visit",
+  },
+];
+const GRADUATE_IDEAS: Idea[] = [
+  {
+    name: "Study around your week", theme: "stories", approach: "balanced",
+    pitch: "Current students show how they fit study around work and family.",
+    strength: "Time is a common worry for working adults, and peers answer it best.",
+    items: [["webinar", "A real student schedule", "Three students share their calendars and take questions."], ["class", "Join a live evening class", "Sit in on one hour of a current course."], ["brochure", "The week planner", "Sample schedules for different jobs and course loads."]],
+    offer: "Application fee waived for everyone who attends",
+  },
+  {
+    name: "The cost conversation", theme: "affordability", approach: "low_cost",
+    pitch: "A clear look at program costs and how to raise them with your employer.",
+    strength: "It works your warmest contacts first, and answers the question they are stuck on.",
+    items: [["webinar", "Program costs, line by line", "Tuition, fees and payment timing, explained simply."], ["session", "Plan it one to one", "20 minutes with an advisor, with your own numbers."], ["brochure", "The employer conversation kit", "Questions to ask and a letter you can adapt."]],
+    offer: "A free one-to-one planning session",
+  },
+  {
+    name: "Meet your future cohort", theme: "belonging", approach: "reach",
+    pitch: "An evening with the people you would study with.",
+    strength: "It reaches people who haven't heard of the program, with a reason to turn up.",
+    items: [["event", "Alumni and student evening", "Informal conversation, in person or online."], ["webinar", "How group work really runs", "Faculty and students on working together at a distance."], ["session", "Coffee with a student", "A 15-minute call with someone in your field."]],
+    offer: "A guest pass to bring one colleague",
+  },
+  {
+    name: "Test the next step", theme: "careers", approach: "balanced",
+    pitch: "Professionals try the subject and talk through where they want to go.",
+    strength: "It suits people comparing programs, and tells you what each person is working toward.",
+    items: [["class", "A taster case session", "One case, one hour, with program faculty."], ["session", "Talk with a career advisor", "Look at your options before you commit."], ["webinar", "Alumni on changing direction", "Graduates on what they expected and what they found."], ["brochure", "Program guide", "Courses, formats and questions to ask any school."]],
+    offer: "Free access to the taster class recording",
+  },
+];
+
+/** The event in the brief belongs in every campaign. */
+const KIND_OF: [RegExp, ItemKind][] = [[/webinar|online/i, "webinar"], [/counsel|advis/i, "session"], [/tour/i, "tour"], [/class/i, "class"]];
+
 export const templateGenerator: TextGenerator = {
   name: "Templates",
+
+  async concepts(brief: Brief): Promise<Concept[]> {
+    const main: Item = [KIND_OF.find(([re]) => re.test(brief.eventType))?.[1] ?? "event", fit(60, brief.title), `The main ${brief.eventType.toLowerCase()}, ${shortDate(brief.date)} at ${clock(brief)}.`];
+    return (isGraduate(brief.program) ? GRADUATE_IDEAS : IDEAS).map(({ items, ...idea }, i) => ({
+      ...idea, id: `idea_${i + 1}`,
+      items: [main, ...items].map(([kind, title, detail], j): CampaignItem => ({ id: `item_${j + 1}`, kind, title, detail })),
+      eligibility: fit(160, `Open to ${lower(brief.audience)}. No earlier contact with us needed.`, `Open to ${lower(brief.audience)}`),
+    }));
+  },
 
   async optionText(brief: Brief): Promise<OptionText> {
     const grad = isGraduate(brief.program);
@@ -105,8 +183,8 @@ export const templateGenerator: TextGenerator = {
     };
   },
 
-  async adCopy({ brief, theme, attempt }: GenerationContext, channel: ChannelId): Promise<CopyContent> {
-    const a = angleFor(brief, theme);
+  async adCopy({ brief, concept, attempt }: GenerationContext, channel: ChannelId): Promise<CopyContent> {
+    const a = angleFor(brief, concept.theme);
     const hook = pick(a.hook, attempt);
     const line = pick(a.line, attempt);
     const day = shortDate(brief.date);
@@ -141,24 +219,41 @@ export const templateGenerator: TextGenerator = {
       case "email": return {
         subject: fit(max.subject, pick([`${hook} on ${day}`, `Your invitation: ${brief.eventType}, ${day}`, `Are you free on ${day}?`], attempt), `${hook} on ${day}`),
         preheader: fit(max.preheader, line),
-        body: fit(max.body, `Hi {{first_name}},\n\n${pick(a.body, attempt)}\n\nWhat: ${brief.title}\nWhen: ${longDate(brief.date)} at ${clock(brief)}\nCost: free\n\nQuestions before then? Reply to this email and a person will answer.\n\nThe Connected University team\nadmissions@connected.example.edu\n\nYou're getting this because you agreed to email from us. Unsubscribe: {{unsubscribe_link}}`),
+        body: fit(max.body, ...[`\nYour offer: ${sentence(concept.offer)}`, ""].map((offer) => `Hi {{first_name}},\n\n${pick(a.body, attempt)}\n\nWhat: ${brief.title}\nWhen: ${longDate(brief.date)} at ${clock(brief)}\nCost: free${offer}\n\nQuestions before then? Reply to this email and a person will answer.\n\nThe Connected University team\nadmissions@connected.example.edu\n\nYou're getting this because you agreed to email from us. Unsubscribe: {{unsubscribe_link}}`)),
         cta: fit(max.cta, pick(["Register now", "Save my spot", "Sign me up"], attempt)),
       };
     }
   },
 
-  async landingPage({ brief, theme, attempt }) {
-    const a = angleFor(brief, theme);
+  async landingPage({ brief, concept, attempt }) {
+    const a = angleFor(brief, concept.theme);
     const when = `${longDate(brief.date)} at ${clock(brief)}`;
     const body = pick(a.body, attempt);
+    const points = [...concept.items.filter((i) => i.kind !== "brochure").map((i) => fit(110, `${ITEM_KINDS[i.kind]}: ${i.title}`, i.title)), ...a.points];
     return {
       seoTitle: fit(60, `${brief.title} | Connected University`, brief.title, `${brief.eventType} | Connected University`),
       headline: fit(80, pick([`${a.hook[0]} at our ${brief.program} ${brief.eventType.toLowerCase()}`, brief.title, `${pick(a.hook, attempt)}: ${brief.title}`], attempt), brief.title),
       subheadline: fit(160, `${when}. ${pick(a.line, attempt)}`, `${when}.`),
-      body: fit(600, `${body}\n\nThis ${brief.eventType.toLowerCase()} is free. It's designed for ${lower(brief.audience)}.`, body),
-      point1: a.points[0], point2: a.points[1], point3: a.points[2],
+      body: fit(600, `${body}\n\nThis ${brief.eventType.toLowerCase()} is free. ${sentence(concept.offer)}\n\nWho can take part: ${sentence(concept.eligibility)}`, `${body}\n\nThis ${brief.eventType.toLowerCase()} is free. It's designed for ${lower(brief.audience)}.`, body),
+      point1: points[0], point2: points[1], point3: points[2],
       cta: pick(["Register now", "Save my spot", "Sign me up"], attempt),
       disclaimer: "Attending this event does not guarantee admission, financial aid or any outcome. Connected University is fictional.",
+    };
+  },
+
+  async brochure({ brief, concept, attempt }) {
+    const a = angleFor(brief, concept.theme);
+    const parts = concept.items.filter((i) => i.kind !== "brochure");
+    const section = (n: number) => parts[n]
+      ? { title: fit(60, parts[n].title), text: fit(240, `${ITEM_KINDS[parts[n].kind]}. ${sentence(parts[n].detail)}`) }
+      : { title: fit(60, a.hook[n]), text: fit(240, pick(a.line, attempt + n)) };
+    const [one, two, three] = [0, 1, 2].map(section);
+    return {
+      title: fit(60, pick([concept.name, pick(a.hook, attempt), brief.title], attempt), concept.name),
+      intro: fit(260, pick(a.body, attempt), pick(a.line, attempt)),
+      section1Title: one.title, section1: one.text, section2Title: two.title, section2: two.text, section3Title: three.title, section3: three.text,
+      offer: fit(160, sentence(concept.offer)), eligibility: fit(180, sentence(concept.eligibility)),
+      cta: pick(["Register now", "Save my spot", "Sign me up"], attempt),
     };
   },
 

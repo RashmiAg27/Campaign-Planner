@@ -4,7 +4,7 @@ export interface User { id: string; name: string; email: string; role: Role; tit
 export type ChannelId = "meta" | "google_search" | "linkedin" | "retargeting" | "organic" | "email";
 export type ApproachId = "balanced" | "reach" | "low_cost";
 export type ThemeId = "stories" | "affordability" | "belonging" | "careers";
-export type StyleId = "campus" | "pennant" | "network";
+export type DesignId = "campus" | "pennant" | "network" | "notebook" | "sunrise" | "mosaic";
 export type PlanStatus = "planning" | "approved" | "launched";
 
 export interface Brief {
@@ -30,6 +30,22 @@ export interface CampaignOption {
   selected: boolean;
 }
 
+export type ItemKind = "webinar" | "event" | "session" | "tour" | "class" | "brochure";
+/** Something a campaign gives people, beyond the ads that bring them in. */
+export interface CampaignItem { id: string; kind: ItemKind; title: string; detail: string }
+/** A whole campaign idea: what it offers, who it's for and why it should work. */
+export interface Concept {
+  id: string;
+  name: string;
+  pitch: string;
+  strength: string;
+  theme: ThemeId;
+  approach: ApproachId;
+  items: CampaignItem[];
+  offer: string;
+  eligibility: string;
+}
+
 export type CopyContent = Record<string, string>;
 export type FieldType = "text" | "email" | "tel" | "select" | "checkbox";
 export interface FormField {
@@ -44,7 +60,7 @@ export interface FormContent { title: string; intro: string; submitLabel: string
 
 export interface Asset {
   id: string;
-  type: "ad" | "landing_page" | "form";
+  type: "ad" | "landing_page" | "form" | "brochure";
   channel: ChannelId | null;
   content: CopyContent | FormContent;
   status: "draft" | "approved";
@@ -58,27 +74,37 @@ export interface Issue { field: string; rule: "required" | "length" | "promise" 
 
 export interface Launch { id: string; channel: ChannelId; externalId: string; budget: number; target: number; launchedAt: string; url: string }
 
-export interface DayPoint { day: number; registrations: number; spend: number }
-export interface ChannelResult {
+export interface ChannelLive {
   channel: ChannelId; budget: number; spend: number; impressions: number; clicks: number;
-  registrations: number; target: number; cpr: number | null;
+  registrations: number; projected: number; plannedCpr: number; cpr: number | null; paused: boolean;
 }
-export interface Results {
-  day: number; totalDays: number; registrations: number; spend: number;
-  channels: ChannelResult[]; daily: DayPoint[]; insights: string[];
+export interface Shift { from: ChannelId; to: ChannelId; amount: number }
+/** A reading of the simulated campaign at one moment. */
+export interface Live {
+  at: string; progress: number; ended: boolean; day: number; totalDays: number;
+  reach: number; impressions: number; clicks: number; started: number; registrations: number; spend: number; budget: number;
+  goal: number; projected: number;
+  channels: ChannelLive[];
+  series: { progress: number; registrations: number }[];
+  places: { name: string; registrations: number }[];
+  latest: { id: number; place: string; channel: ChannelId }[];
+  insight: string;
+  suggestion: Shift | null;
 }
 
 export interface Plan {
   id: string;
   status: PlanStatus;
   brief: Brief;
-  approach: ApproachId | "custom";
-  theme: ThemeId;
-  style: StyleId;
+  concepts: Concept[];
+  concept: Concept | null;
+  design: DesignId | null;
+  designRound: number;
   options: CampaignOption[];
   assets: Asset[];
   launches: Launch[];
-  results: Results | null;
+  live: Live | null;
+  fingerprint: string;
   createdBy: string;
   createdAt: string;
   approvedBy: string | null;
@@ -91,11 +117,16 @@ export interface AuditEntry {
   userName: string; role: Role; action: string; target: string; detail: Record<string, unknown> | null;
 }
 
-export interface ChatAction {
-  type: "approve_plan" | "approve_assets" | "launch";
-  planId: string;
-  label: string;
-  assets?: { id: string; version: number }[];
-  fingerprint: string;
-}
-export interface ChatMessage { id: number; from: "user" | "agent"; text: string; action: ChatAction | null; planId: string | null }
+export type BriefField = "eventType" | "program" | "date" | "audience" | "goal" | "budget" | "channels";
+export type ConfirmAction =
+  | { type: "approve_assets"; assets: { id: string; version: number }[] }
+  | { type: "approve_plan" | "launch" | "reopen"; fingerprint: string }
+  | ({ type: "shift" } & Shift)
+  | { type: "pause" | "resume"; channel: ChannelId };
+export type Card =
+  | { type: "question"; field: BriefField }
+  | { type: "brief" | "concepts" | "campaign" | "designs" | "review" | "launch" | "live" }
+  | { type: "confirm"; label: string; action: ConfirmAction; done?: boolean };
+export interface ChatMessage { id: number; from: "user" | "agent"; text: string; card: Card | null }
+export interface ChatSummary { id: string; title: string; status: PlanStatus | "brief" }
+export interface ChatView { id: string; title: string; draft: Partial<Brief>; stage: string; messages: ChatMessage[]; plan: Plan | null }

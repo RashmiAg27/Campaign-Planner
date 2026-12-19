@@ -14,10 +14,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS plans (
   id TEXT PRIMARY KEY,
   status TEXT NOT NULL CHECK (status IN ('planning','approved','launched')),
-  brief TEXT NOT NULL, approach TEXT NOT NULL, theme TEXT NOT NULL, style TEXT NOT NULL,
+  brief TEXT NOT NULL, concepts TEXT NOT NULL, concept TEXT, design TEXT, design_round INTEGER NOT NULL DEFAULT 0,
   created_by TEXT NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
   approved_by TEXT REFERENCES users(id), approved_at TEXT,
-  launched_at TEXT, sim_day INTEGER NOT NULL DEFAULT 0
+  launched_at TEXT
 );
 CREATE TABLE IF NOT EXISTS options (
   id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS options (
 );
 CREATE TABLE IF NOT EXISTS assets (
   id TEXT PRIMARY KEY, plan_id TEXT NOT NULL REFERENCES plans(id) ON DELETE CASCADE,
-  type TEXT NOT NULL CHECK (type IN ('ad','landing_page','form')), channel TEXT,
+  type TEXT NOT NULL CHECK (type IN ('ad','landing_page','form','brochure')), channel TEXT,
   content TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('draft','approved')),
   version INTEGER NOT NULL, attempt INTEGER NOT NULL, generated_by TEXT NOT NULL,
   approved_by TEXT REFERENCES users(id), position INTEGER NOT NULL
@@ -37,6 +37,11 @@ CREATE TABLE IF NOT EXISTS launches (
   external_id TEXT NOT NULL, budget INTEGER NOT NULL, target INTEGER NOT NULL,
   url TEXT NOT NULL, launched_at TEXT NOT NULL, UNIQUE (plan_id, channel)
 );
+CREATE TABLE IF NOT EXISTS adjustments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT NOT NULL REFERENCES plans(id), channel TEXT NOT NULL,
+  request_id TEXT NOT NULL, at TEXT NOT NULL, budget_change INTEGER NOT NULL DEFAULT 0, paused INTEGER,
+  UNIQUE (plan_id, request_id, channel)
+);
 CREATE TABLE IF NOT EXISTS audit (
   id INTEGER PRIMARY KEY AUTOINCREMENT, plan_id TEXT, at TEXT NOT NULL,
   user_id TEXT NOT NULL, user_name TEXT NOT NULL, role TEXT NOT NULL,
@@ -45,10 +50,15 @@ CREATE TABLE IF NOT EXISTS audit (
 CREATE INDEX IF NOT EXISTS audit_plan ON audit(plan_id, id);
 CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit BEGIN SELECT RAISE(ABORT, 'The audit log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit BEGIN SELECT RAISE(ABORT, 'The audit log is append-only'); END;
-CREATE TABLE IF NOT EXISTS chat_messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL REFERENCES users(id),
-  sender TEXT NOT NULL, text TEXT NOT NULL, action TEXT, plan_id TEXT, at TEXT NOT NULL
+CREATE TABLE IF NOT EXISTS chats (
+  id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), draft TEXT NOT NULL, plan_id TEXT REFERENCES plans(id),
+  stage TEXT NOT NULL DEFAULT '', milestone INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id TEXT NOT NULL REFERENCES chats(id),
+  sender TEXT NOT NULL, text TEXT NOT NULL, card TEXT, at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_chat ON messages(chat_id, id);
 `;
 
 const USERS = [

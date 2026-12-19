@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { APPROACH_IDS, CHANNEL_IDS, LANDING_FIELDS, CHANNELS, STYLE_IDS, THEME_IDS, TIMEZONES } from "../shared/channels.ts";
-import type { Asset } from "../shared/types.ts";
+import { CHANNEL_IDS, DESIGN_IDS, ITEM_KINDS, TIMEZONES } from "../shared/channels.ts";
+import { fieldsFor } from "../shared/checks.ts";
+import type { Asset, ItemKind } from "../shared/types.ts";
 
 const text = (label: string, max: number) => z.string({ error: `${label} is missing.` }).trim().min(1, `${label} is missing.`).max(max, `Keep ${label.toLowerCase()} under ${max} characters.`);
 const whole = (label: string, max: number) => z.number({ error: `${label} must be a number.` }).int(`${label} must be a whole number.`).min(1, `${label} must be at least 1.`).max(max, `${label} can't be more than ${max.toLocaleString("en-US")}.`);
@@ -19,9 +20,15 @@ export const briefSchema = z.strictObject({
   channels: z.array(z.enum(CHANNEL_IDS)).min(1, "Connect at least one tool.").transform((c) => CHANNEL_IDS.filter((id) => c.includes(id))),
 });
 
-export const planPatchSchema = z.strictObject({
-  approach: z.enum(APPROACH_IDS).optional(), theme: z.enum(THEME_IDS).optional(), style: z.enum(STYLE_IDS).optional(),
+export const itemSchema = z.strictObject({
+  kind: z.enum(Object.keys(ITEM_KINDS) as [ItemKind, ...ItemKind[]]), title: text("Title", 60), detail: text("Description", 160),
 });
+export const conceptPatchSchema = z.strictObject({
+  add: itemSchema.optional(), remove: z.string().optional(),
+  name: text("Name", 60).optional(), offer: text("Offer", 140).optional(), eligibility: text("Eligibility", 160).optional(),
+});
+export const chooseConceptSchema = z.strictObject({ conceptId: z.string() });
+export const designSchema = z.strictObject({ design: z.enum(DESIGN_IDS) });
 export const optionPatchSchema = z.strictObject({
   selected: z.boolean().optional(),
   budget: z.number({ error: "Budget must be a number." }).int("Use whole dollars.").min(0, "Budget can't be negative.").max(100_000_000, "That budget is too large.").optional(),
@@ -33,8 +40,12 @@ export const launchSchema = z.strictObject({
   confirm: z.literal(true, { error: "Launching needs an explicit confirmation." }),
 });
 export const versionSchema = z.strictObject({ version: z.number({ error: "Send the version you reviewed." }).int() });
-export const advanceSchema = z.strictObject({ days: z.number().int().min(1).max(90) });
-export const chatSchema = z.strictObject({ message: text("Message", 1000), planId: z.string().nullable().optional() });
+export const messageSchema = z.strictObject({ message: text("Message", 1000) });
+export const syncSchema = z.strictObject({ note: z.string().trim().max(200).optional() });
+export const confirmSchema = z.strictObject({ messageId: z.number().int() });
+export const answerSchema = z.strictObject({ patch: z.record(z.string(), z.unknown()), label: text("Answer", 300) });
+export const shiftSchema = z.strictObject({ requestId: z.string().min(1).max(60), from: z.enum(CHANNEL_IDS), to: z.enum(CHANNEL_IDS), amount: whole("Amount", 100_000_000) });
+export const pauseSchema = z.strictObject({ requestId: z.string().min(1).max(60), channel: z.enum(CHANNEL_IDS), paused: z.boolean() });
 
 const formContent = z.strictObject({
   title: z.string().max(500), intro: z.string().max(2000), submitLabel: z.string().max(500), thankYou: z.string().max(2000),
@@ -47,6 +58,5 @@ const formContent = z.strictObject({
 /** Over-limit copy is accepted as a draft on purpose. The checks block its approval, not its saving. */
 export function contentSchema(asset: Pick<Asset, "type" | "channel">) {
   if (asset.type === "form") return formContent;
-  const fields = asset.type === "ad" ? CHANNELS[asset.channel!].fields : LANDING_FIELDS;
-  return z.strictObject(Object.fromEntries(fields.map((f) => [f.key, z.string().max(5000)])));
+  return z.strictObject(Object.fromEntries(fieldsFor(asset).map((f) => [f.key, z.string().max(5000)])));
 }

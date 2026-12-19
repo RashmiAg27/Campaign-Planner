@@ -1,4 +1,4 @@
-import type { ApproachId, ChannelId, StyleId, ThemeId } from "./types.ts";
+import type { ApproachId, ChannelId, DesignId, ItemKind, ThemeId } from "./types.ts";
 
 export interface CopyField { key: string; label: string; max: number; long?: boolean }
 export interface ChannelSpec {
@@ -91,6 +91,20 @@ export const LANDING_FIELDS: CopyField[] = [
   { key: "cta", label: "Button", max: 30 },
   { key: "disclaimer", label: "Small print", max: 200, long: true },
 ];
+export const BROCHURE_FIELDS: CopyField[] = [
+  { key: "title", label: "Cover title", max: 60 },
+  { key: "intro", label: "Introduction", max: 260, long: true },
+  { key: "section1Title", label: "Section 1 heading", max: 60 },
+  { key: "section1", label: "Section 1", max: 240, long: true },
+  { key: "section2Title", label: "Section 2 heading", max: 60 },
+  { key: "section2", label: "Section 2", max: 240, long: true },
+  { key: "section3Title", label: "Section 3 heading", max: 60 },
+  { key: "section3", label: "Section 3", max: 240, long: true },
+  { key: "offer", label: "Offer", max: 160 },
+  { key: "eligibility", label: "Who can take part", max: 180 },
+  { key: "cta", label: "Button", max: 30 },
+];
+export const BROCHURE_ART = { width: 1080, height: 1350 };
 export const LANDING_ART = { width: 1600, height: 640 };
 
 export const APPROACHES: Record<ApproachId, { label: string; summary: string; shares: Record<ChannelId, number> }> = {
@@ -117,12 +131,17 @@ export const THEMES: Record<ThemeId, { label: string; summary: string }> = {
 };
 export const THEME_IDS = Object.keys(THEMES) as ThemeId[];
 
-export const STYLES: Record<StyleId, { label: string }> = {
-  campus: { label: "Campus arches" },
-  pennant: { label: "Pennants" },
-  network: { label: "Connections" },
+export const DESIGNS: Record<DesignId, { label: string; summary: string }> = {
+  campus: { label: "Campus arches", summary: "Illustrated buildings under a big sun" },
+  pennant: { label: "Pennants", summary: "Bold college flags" },
+  network: { label: "Connections", summary: "People as points, joined up" },
+  notebook: { label: "Notebook", summary: "Ruled paper and marker doodles" },
+  sunrise: { label: "Sunrise", summary: "Warm, wide arcs" },
+  mosaic: { label: "Mosaic", summary: "Geometric tiles" },
 };
-export const STYLE_IDS = Object.keys(STYLES) as StyleId[];
+export const DESIGN_IDS = Object.keys(DESIGNS) as DesignId[];
+
+export const ITEM_KINDS: Record<ItemKind, string> = { webinar: "Webinar", event: "Event", session: "One-to-one session", tour: "Campus tour", class: "Taster class", brochure: "Digital brochure" };
 
 export const EVENT_TYPES = ["Webinar", "Counseling session", "Open day", "Campus tour"];
 export const PROGRAMS = ["Undergraduate Admissions", "BS Computer Science", "BS Nursing", "BA Psychology", "Online MBA", "MS Data Science"];

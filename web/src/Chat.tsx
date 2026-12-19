@@ -1,71 +1,137 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import type { ChatAction, ChatMessage } from "../../shared/types.ts";
-import { api, type PlanView } from "./api.ts";
-import type { Run } from "./Brief.tsx";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import type { Card, ChatMessage, ChatView, Plan } from "../../shared/types.ts";
+import { api, ApiError, int } from "./api.ts";
+import { BriefCard, CampaignCard, ConceptsCard, ConfirmCard, DesignsCard, LaunchCard, QuestionCard } from "./Cards.tsx";
+import { LiveCard } from "./Live.tsx";
+import { ReviewCard } from "./Review.tsx";
 
-const EXAMPLE = "Plan a webinar for the Online MBA on Jan 14 with $4,000";
+/**
+ * Runs one change. A change to the conversation returns it whole. A change to the plan is followed
+ * by a sync, so the agent can say what comes next. `said` shows as the person's own message.
+ */
+export type Run = (work: () => Promise<ChatView | Plan>, options?: { said?: string; doing?: string }) => Promise<boolean>;
+export interface CardProps { view: ChatView; plan: Plan; run: Run; busy: boolean }
 
-export function ChatPanel({ plan, run, onClose, onPlan }: { plan: PlanView | null; run: Run; onClose: () => void; onPlan: (id: string) => void }) {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+const PLACEHOLDER: Record<string, string> = {
+  brief: "Or tell me what to change", concepts: "Ask about these, or say which one you like", campaign: "Try “add a webinar about housing”",
+  designs: "Name a design, or ask for more", review: "Try “rewrite the email draft”", launch: "Ask anything, or say “launch”", live: "Try “which channel is doing best?”",
+};
+
+export function Chat({ id, ai, onStrip, onSignedOut }: { id: string; ai: string | null; onStrip: (s: ReactNode) => void; onSignedOut: () => void }) {
+  const [view, setView] = useState<ChatView | null>(null);
+  const [pending, setPending] = useState<{ said?: string; doing: string } | null>(null);
+  const [error, setError] = useState("");
   const [text, setText] = useState("");
-  const [waiting, setWaiting] = useState(false);
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { api<ChatMessage[]>("GET", "/chat").then(setMessages, () => {}); }, []);
-  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [messages, waiting]);
+  const working = useRef(false);
+  const latest = useRef<HTMLLIElement>(null);
+  const scrollNext = useRef(true);
 
-  const note = (line: string) => setMessages((m) => [...m, { id: -Date.now(), from: "agent", text: line, action: null, planId: null }]);
-  const send = async (message: string) => {
-    if (!message.trim() || waiting) return;
-    setText("");
-    setWaiting(true);
-    setMessages((m) => [...m, { id: -Date.now(), from: "user", text: message, action: null, planId: null }]);
+  const fail = useCallback((e: unknown) => {
+    if (e instanceof ApiError && e.status === 401) return onSignedOut();
+    setError((e as Error).message);
+  }, [onSignedOut]);
+
+  useEffect(() => { api<ChatView>("GET", `/chats/${id}`).then(setView, fail); }, [id, fail]);
+
+  const run: Run = useCallback(async (work, { said, doing = "Working on it" } = {}) => {
+    if (working.current) return false;
+    working.current = true;
+    setError("");
+    setPending({ said, doing });
+    scrollNext.current = !!said;
     try {
-      const reply = await api<{ messages: ChatMessage[]; planId: string | null }>("POST", "/chat", { message, planId: plan?.id ?? null });
-      setMessages(reply.messages);
-      if (reply.planId) onPlan(reply.planId);
-    } catch (e) { note((e as Error).message); } finally { setWaiting(false); }
-  };
+      let next = await work();
+      if (!("messages" in next)) next = await api<ChatView>("POST", `/chats/${id}/sync`, said ? { note: said } : {});
+      setView((before) => { if ((next as ChatView).messages.length > (before?.messages.length ?? 0)) scrollNext.current = true; return next as ChatView; });
+      return true;
+    } catch (e) {
+      fail(e);
+      if (e instanceof ApiError && e.status !== 401) await api<ChatView>("GET", `/chats/${id}`).then(setView, () => {});
+      return false;
+    } finally {
+      working.current = false;
+      setPending(null);
+    }
+  }, [id, fail]);
 
-  /** The button calls the same endpoints as the rest of the app, so every gate and check still applies. */
-  const confirmAction = async (a: ChatAction) => {
-    setWaiting(true);
-    const ok = await run("chat", async () => {
-      if (a.type === "launch") return api("POST", `/plans/${a.planId}/launch`, { fingerprint: a.fingerprint, confirm: true });
-      if (a.type === "approve_plan") {
-        await api("POST", `/plans/${a.planId}/approve`, { fingerprint: a.fingerprint });
-        return api("POST", `/plans/${a.planId}/drafts`);
-      }
-      let latest!: PlanView;
-      for (const asset of a.assets!) latest = await api("POST", `/assets/${asset.id}/approve`, { version: asset.version });
-      return latest;
-    });
-    setWaiting(false);
-    note(!ok ? "That didn't go through. The reason is at the top of the page." : a.type === "launch" ? "Launched. Results are in the Results step." : a.type === "approve_plan" ? "Plan approved, and the drafts are ready to review. Say “approve the drafts” when you've read them." : "Approved. Say “launch” when you're ready.");
-    onPlan(a.planId);
-  };
+  // While a campaign is live, keep reading it. The server works out the numbers from the clock.
+  const isLive = !!view?.plan?.live && !view.plan.live.ended;
+  useEffect(() => {
+    if (!isLive) return;
+    const timer = setInterval(() => {
+      if (working.current || document.hidden) return;
+      api<ChatView>("POST", `/chats/${id}/sync`, {}).then((next) => { if (!working.current) setView(next); }, () => {});
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [isLive, id]);
 
-  const last = messages.at(-1);
+  const live = view?.plan?.live;
+  useEffect(() => {
+    onStrip(live ? <a className="strip" href="#live" onClick={(e) => { e.preventDefault(); document.getElementById("live")?.scrollIntoView({ behavior: "smooth" }); }}><b className={live.ended ? "" : "pulse"} />{live.ended ? "Finished" : "Live"}: {int(live.registrations)} of {int(live.goal)}</a> : null);
+    return () => onStrip(null);
+  }, [live, onStrip]);
+
+  const count = view?.messages.length ?? 0;
+  useLayoutEffect(() => {
+    if (!scrollNext.current || (!count && !pending)) return;
+    scrollNext.current = false;
+    latest.current?.scrollIntoView({ block: "start" });
+  }, [count, pending]);
+
+  if (!view) return <main className="thread">{error && <p className="notice" role="alert">{error}</p>}</main>;
+
+  const send = async (e: FormEvent) => {
+    e.preventDefault();
+    const message = text.trim();
+    if (!message || pending) return;
+    setText("");
+    if (!(await run(() => api("POST", `/chats/${id}/messages`, { message }), { said: message, doing: "Thinking" }))) setText((t) => t || message);
+  };
+  const { messages, stage } = view;
+  const lastSaid = messages.findLastIndex((m) => m.from === "user");
+
   return (
-    <aside className="chat" aria-label="Plan by chat">
-      <header><h2>Plan by chat</h2><button className="link" onClick={onClose}>Close</button></header>
-      <div className="messages" role="log">
-        {!messages.length && <p className="hint">Describe an event in a sentence. You'll confirm every approval and launch yourself.<br /><button className="link" onClick={() => send(EXAMPLE)}>{EXAMPLE}</button></p>}
-        {messages.map((m) => {
-          const current = m === last && m.action && plan?.id === m.action.planId && plan.fingerprint === m.action.fingerprint;
-          return (
-            <div key={m.id} className={`message ${m.from}`}>
+    <>
+      <main className="thread">
+        <ol className="messages" aria-live={isLive ? "off" : "polite"}>
+          {messages.map((m, i) => (
+            <li key={m.id} className={m.from} ref={!pending && i === Math.max(lastSaid, 0) ? latest : undefined}>
               <p>{m.text}</p>
-              {current && <button className="button primary" disabled={waiting} onClick={() => confirmAction(m.action!)}>{m.action!.label}</button>}
-            </div>
-          );
-        })}
-        {waiting && <p className="hint">Working…</p>}
-        <div ref={end} />
-      </div>
-      <form onSubmit={(e: FormEvent) => { e.preventDefault(); send(text); }}>
-        <input aria-label="Message" value={text} onChange={(e) => setText(e.target.value)} placeholder={plan ? "Set Meta to $1,500" : "Plan a webinar…"} maxLength={1000} />
-        <button className="button" disabled={waiting || !text.trim()}>Send</button>
+              {m.card && <CardFor message={m} card={m.card} last={messages.findLastIndex((x) => x.card?.type === m.card!.type) === i} view={view} run={run} busy={!!pending} />}
+            </li>
+          ))}
+          {pending?.said && <li className="user" ref={latest}><p>{pending.said}</p></li>}
+          {pending && <li className="agent typing" ref={pending.said ? undefined : latest}><p>{pending.doing}<b /><b /><b /></p></li>}
+        </ol>
+      </main>
+      <form className="composer" onSubmit={send}>
+        {error && <p className="notice" role="alert">{error}<button type="button" className="link" onClick={() => setError("")}>Dismiss</button></p>}
+        <div>
+          <input aria-label="Message" autoComplete="off" maxLength={1000} value={text} onChange={(e) => setText(e.target.value)} placeholder={PLACEHOLDER[stage] ?? (stage === "ask:eventType" ? "Try “open day for undergraduates on March 6, 5,000 registrations, $1.3M”" : "Or type your answer")} />
+          <button className="button primary" disabled={!!pending || !text.trim()}>Send</button>
+        </div>
+        {!ai && <small>Working offline with a simpler assistant. Add a Claude or Gemini key for full conversation.</small>}
       </form>
-    </aside>
+    </>
   );
+}
+
+/** Only the newest card of each kind stays usable, so there is never an old copy to act on by mistake. */
+function CardFor({ message, card, last, view, run, busy }: { message: ChatMessage; card: Card; last: boolean; view: ChatView; run: Run; busy: boolean }) {
+  const { plan, stage } = view;
+  if (card.type === "confirm") return <ConfirmCard card={card} message={message} view={view} run={run} busy={busy} />;
+  if (!last) return null;
+  if (card.type === "question") return stage === `ask:${card.field}` ? <QuestionCard key={card.field} field={card.field} view={view} run={run} busy={busy} /> : null;
+  if (card.type === "brief") return !plan || plan.status === "planning" ? <BriefCard view={view} run={run} busy={busy} /> : null;
+  if (!plan) return null;
+  const props = { view, plan, run, busy };
+  switch (card.type) {
+    case "concepts": return plan.status === "planning" ? <ConceptsCard {...props} /> : null;
+    case "campaign": return plan.status === "planning" && plan.concept ? <CampaignCard {...props} /> : null;
+    case "designs": return plan.status === "approved" ? <DesignsCard {...props} /> : null;
+    case "review": return plan.assets.length ? <ReviewCard {...props} /> : null;
+    case "launch": return stage === "launch" ? <LaunchCard {...props} /> : null;
+    case "live": return plan.live ? <LiveCard {...props} live={plan.live} /> : null;
+  }
+  return <Fragment />;
 }
